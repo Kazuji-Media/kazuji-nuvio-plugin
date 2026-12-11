@@ -231,6 +231,10 @@ O Mobile revisado limita cada resposta fetch a 1 MiB e não implementa aborto f�
 
 No servidor Node, os testes de vídeo continuam opcionais. A amostra é encerrada assim que o limite de bytes chega, e a conexão é cancelada no timeout/retorno. O prazo JS no aparelho depende de timers realmente assíncronos; fetch bloqueante de versões antigas não é suportado.
 
+## Performance e manutenção
+
+O motor limita manifestos e streams no mesmo grupo de workers, mantém cache LRU limitado de metadados e respeita o orçamento restante das requisições. Pedidos vencidos na fila nativa não iniciam fetch; no Node, DNS também respeita timeout e cancelamento. Os padrões ampliados do TorBox só se aplicam a chaves com formato válido, preservando prazos explicitamente salvos. Veja [as melhorias, referências e limites](docs/PERFORMANCE.md).
+
 ## Desenvolvimento e verificação
 
 Sem dependências npm externas:

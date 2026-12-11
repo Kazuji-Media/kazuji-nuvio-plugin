@@ -21,11 +21,17 @@ function nativeTransport(maxConcurrent) {
   }
   return async function request(url,options) {
     const signal=options.signal;
-    let timer, abortHandler;
+    let timer, abortHandler, queuedJob;
+    let cancelled=false;
+    function cancel(error) {
+      cancelled=true;
+      const index=waiting.indexOf(queuedJob);
+      if(index!==-1){waiting.splice(index,1);queuedJob.reject(error);}
+    }
     const work=(async()=>{
-      await new Promise((resolve,reject)=>{waiting.push({resolve,reject,signal});drain();});
+      await new Promise((resolve,reject)=>{queuedJob={resolve,reject,signal};waiting.push(queuedJob);drain();});
       try {
-        if(signal && signal.aborted)throw new Error('Cancelado');
+        if(cancelled || (signal && signal.aborted))throw new Error('Cancelado');
         const response=await fetch(url,{method:options.method||'GET',headers:options.headers||{},body:options.body,signal});
         const headers={};
         for(const key of ['content-type','content-range','content-length','accept-ranges','location']) headers[key]=response.headers.get(key)||'';
@@ -39,8 +45,8 @@ function nativeTransport(maxConcurrent) {
     // A timeout only stops awaiting it. QuickJS evaluation can still wait for all
     // native jobs before the app receives getStreams' result; this is not a hard deadline.
     const timeout=new Promise((_,reject)=>{
-      timer=setTimeout(()=>reject(new Error('Tempo excedido')),options.timeoutMs);
-      if(signal){abortHandler=()=>reject(new Error('Cancelado'));signal.addEventListener('abort',abortHandler);if(signal.aborted)abortHandler();}
+      timer=setTimeout(()=>{const error=new Error('Tempo excedido');cancel(error);reject(error);},options.timeoutMs);
+      if(signal){abortHandler=()=>{const error=new Error('Cancelado');cancel(error);reject(error);};signal.addEventListener('abort',abortHandler);if(signal.aborted)abortHandler();}
     });
     try{return await Promise.race([work,timeout]);}
     finally{clearTimeout(timer);if(signal && abortHandler)signal.removeEventListener('abort',abortHandler);}
@@ -70,14 +76,13 @@ async function getStreams(tmdbId,mediaType,season,episode) {
   // re-enable sampling/HEAD or suppress all links as unverified.
   settings.probeMode='off';
   settings.allowUnverified=true;
-  const torboxApiKey=String(settings.torboxApiKey||'').trim();
-  if(torboxApiKey){
+  const plan=KazujiCatalog.createPlan(settings);
+  if(plan.hasTorbox){
     if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
     if(settings.settleMs==null || settings.settleMs==='')settings.settleMs=2500;
   }
   // A quality supplier cannot be widened by stale toggles or advanced settings.
   if(QUALITY_PROFILE)settings.qualities=[QUALITY_PROFILE.quality];
-  const plan=KazujiCatalog.createPlan(settings);
   const config=KazujiCore.normalizeConfig({...settings,manifests:plan.manifests,torrentMode:'off'});
   const engine=KazujiCore.createAggregator({request:nativeTransport(config.sourceConcurrency+1),output:'native',tmdbApiKey:globalThis.TMDB_API_KEY||'',prepareManifest:plan.prepareManifest});
   const result=await engine.aggregate({id:String(tmdbId),type:mediaType,season,episode},config);

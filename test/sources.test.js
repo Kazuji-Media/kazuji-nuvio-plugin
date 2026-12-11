@@ -71,3 +71,12 @@ test('failed or malformed setup cannot fall back to a raw manifest, redirect, or
     assert.equal(calls,1);
   }
 });
+
+test('TorBox activation rejects non-string credentials and malformed Unicode before URL encoding',()=>{
+  for(const torboxApiKey of [123,true,{},['key'],'\ud800','\udfff','bad key','a'.repeat(513)]){
+    const plan=createPlan({torboxApiKey});
+    assert.equal(plan.hasTorbox,false);
+    assert.deepEqual(plan.manifests,createPlan().manifests);
+  }
+  assert.equal(createPlan({torboxApiKey:' valid_key '}).hasTorbox,true);
+});
