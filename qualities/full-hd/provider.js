@@ -46,9 +46,11 @@ const KazujiCatalog = (() => {
   ].map(([id,name,url,configure,setup])=>({id,name,url,kind:configure||setup?'torbox':'http',configure,setup}));
   // Successful opaque configuration references only, bounded to this JS runtime.
   const references=new Map();
-  function createPlan(settings) {
-    const rawKey=String(settings.torboxApiKey||'').trim();
-    const key=rawKey.length<=512 && !/[\x00-\x20\x7f]/.test(rawKey)?rawKey:'';
+  function createPlan(settings={}) {
+    const rawKey=typeof settings.torboxApiKey==='string'?settings.torboxApiKey.trim():'';
+    let key=rawKey.length<=512 && !/[\x00-\x20\x7f]/.test(rawKey)?rawKey:'';
+    // Reject malformed Unicode before constructing any encoded addon URL.
+    try{encodeURIComponent(key);}catch{key='';}
     const factories=new Map(),manifests=[];
     for(const source of sources){
       if(source.kind==='torbox' && !key)continue;
@@ -73,7 +75,7 @@ const KazujiCatalog = (() => {
       return resolved;
     }
     // Old per-source switches, custom manifests, and advanced overrides are ignored.
-    return {manifests,prepareManifest};
+    return {manifests,prepareManifest,hasTorbox:!!key};
   }
   return {profiles,sources,createPlan};
 })();
@@ -433,7 +435,7 @@ function createAggregator(options) {
     const stats = {sources:0,candidates:0,probes:0,failures:0,ageBlocked:false,elapsedMs:0};
     let closed = false, firstTimer, totalTimer;
     const winners = new Map(), fallback = new Map(), seen = new Set(), queue = [];
-    let pendingSources = 0, runningProbes = 0;
+    let pendingSources = 0, runningProbes = 0, metadataSettled = false;
     const parentSignal = rawInput.signal;
     let finish;
     const done = new Promise(resolve => {
@@ -455,16 +457,26 @@ function createAggregator(options) {
     if (!config.manifests.length || closed) {finish();return done;}
     async function request(url,params) {
       if (closed || now() >= deadline) throw new Error('Prazo encerrado');
-      return options.request(url,Object.assign({timeoutMs:Math.min(config.requestTimeoutMs,deadline-now()),maxBytes:1048576,signal:controller.signal},params));
+      const timeoutMs=Math.min(params.timeoutMs || config.requestTimeoutMs,deadline-now());
+      return options.request(url,Object.assign({maxBytes:1048576},params,{timeoutMs,signal:controller.signal}));
     }
     async function json(url,ttl) {
       const cached = cache.get(url);
-      if (cached && cached.expires > now()) return cached.value;
+      if (cached) {
+        cache.delete(url);
+        if (cached.expires > now()) {
+          // Refresh recency so frequently reused manifests survive metadata churn.
+          cache.set(url,cached);
+          return cached.value;
+        }
+      }
       const response = await request(url,{});
       if (response.status <200 || response.status>=300 || response.truncated) throw new Error('Resposta inválida');
       const value = JSON.parse(response.text);
       if (!value || typeof value !== 'object') throw new Error('JSON inválido');
       if (ttl && !closed) {
+        for (const [key,entry] of cache) if (entry.expires<=now()) cache.delete(key);
+        cache.delete(url);
         if (cache.size >= 256) cache.delete(cache.keys().next().value);
         cache.set(url,{value,expires:now()+ttl});
       }
@@ -476,7 +488,7 @@ function createAggregator(options) {
       winners.set(c.key,c);
       if (!firstTimer) firstTimer = setTimeout(finish,config.settleMs);
     }
-    function exhausted() { if (!pendingSources && !runningProbes && !queue.length) finish(); }
+    function exhausted() { if (metadataSettled && !pendingSources && !runningProbes && !queue.length) finish(); }
     function pump() {
       queue.sort((a,b)=>b.q-a.q || compare(a,b));
       while (!closed && queue.length && runningProbes<config.probeConcurrency) {
@@ -535,10 +547,9 @@ function createAggregator(options) {
     }
     async function sourceJob(manifestUrl) {
       try {
-        const loaded=await manifestLoads.get(manifestUrl);
-        if (closed) return;
-        if (!loaded) throw new Error('Manifesto indisponível');
-        const {manifest,url}=loaded;
+        const url=options.prepareManifest?await options.prepareManifest(manifestUrl,request):manifestUrl;
+        const manifest=await json(url,600000);
+        if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
         let id=streamId(ctx,'tt');
@@ -554,37 +565,24 @@ function createAggregator(options) {
       } catch (_) {stats.failures++;}
       finally {pendingSources--;exhausted();}
     }
-    // Load manifests concurrently with metadata; stream endpoints wait for the age gate.
-    const manifestLoads=new Map();
-    let manifestIndex=0;
-    const loadTasks=config.manifests.map(url=>{
-      let resolve;
-      const promise=new Promise(r=>{resolve=r;});
-      manifestLoads.set(url,promise);
-      return async()=>{try{
-        const target=options.prepareManifest?await options.prepareManifest(url,request):url;
-        resolve({manifest:await json(target,600000),url:target});
-      }catch(_){resolve(null);}};
+    // Each slot owns a complete manifest/stream job, bounding the combined
+    // addon request count instead of running two independent worker pools.
+    // Metadata still runs in parallel; every stream request waits for the gate.
+    const metadataReady=Promise.resolve().then(prepare).catch(()=>{
+      stats.failures++;
+      if(config.allowedRatings.length && config.unknownRating==='block') {
+        stats.ageBlocked=true;return false;
+      }
+      // TMDB-prefixed addons can work without metadata; never invent an IMDb id.
+      return true;
     });
-    async function manifestWorker(){while(!closed && manifestIndex<loadTasks.length)await loadTasks[manifestIndex++]();}
-    for(let i=0;i<Math.min(config.sourceConcurrency,loadTasks.length);i++)manifestWorker().catch(()=>{});
-    const manifestsReady = config.manifests.map(url=>()=>sourceJob(url));
-    // Metadata resolution is a single gate. An unavailable rating fails closed by default.
-    Promise.resolve().then(prepare).then(allowed=>{
-      if (closed || !allowed) {finish();return;}
-      pendingSources=manifestsReady.length;
-      if (!pendingSources) {finish();return;}
-      let index=0;
-      async function worker() {while(!closed && index<manifestsReady.length) await manifestsReady[index++]();}
-      for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++) worker().catch(()=>{});
-    }).catch(()=>{stats.failures++;if(config.allowedRatings.length && config.unknownRating==='block'){stats.ageBlocked=true;finish();}else{
-      // Without metadata, TMDB-prefixed addons can still work; never fabricate an IMDb id.
-      pendingSources=manifestsReady.length;
-      let index=0;
-      async function worker(){while(!closed && index<manifestsReady.length) await manifestsReady[index++]();}
-      for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++) worker().catch(()=>{});
-      if(!pendingSources)finish();
-    }});
+    metadataReady.then(allowed=>{metadataSettled=true;if(!allowed)finish();else exhausted();});
+    pendingSources=config.manifests.length;
+    let sourceIndex=0;
+    async function worker() {
+      while(!closed && sourceIndex<config.manifests.length) await sourceJob(config.manifests[sourceIndex++]);
+    }
+    for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++)worker().catch(()=>{});
     return done;
   }
   return {aggregate};
@@ -715,11 +713,17 @@ function nativeTransport(maxConcurrent) {
   }
   return async function request(url,options) {
     const signal=options.signal;
-    let timer, abortHandler;
+    let timer, abortHandler, queuedJob;
+    let cancelled=false;
+    function cancel(error) {
+      cancelled=true;
+      const index=waiting.indexOf(queuedJob);
+      if(index!==-1){waiting.splice(index,1);queuedJob.reject(error);}
+    }
     const work=(async()=>{
-      await new Promise((resolve,reject)=>{waiting.push({resolve,reject,signal});drain();});
+      await new Promise((resolve,reject)=>{queuedJob={resolve,reject,signal};waiting.push(queuedJob);drain();});
       try {
-        if(signal && signal.aborted)throw new Error('Cancelado');
+        if(cancelled || (signal && signal.aborted))throw new Error('Cancelado');
         const response=await fetch(url,{method:options.method||'GET',headers:options.headers||{},body:options.body,signal});
         const headers={};
         for(const key of ['content-type','content-range','content-length','accept-ranges','location']) headers[key]=response.headers.get(key)||'';
@@ -733,8 +737,8 @@ function nativeTransport(maxConcurrent) {
     // A timeout only stops awaiting it. QuickJS evaluation can still wait for all
     // native jobs before the app receives getStreams' result; this is not a hard deadline.
     const timeout=new Promise((_,reject)=>{
-      timer=setTimeout(()=>reject(new Error('Tempo excedido')),options.timeoutMs);
-      if(signal){abortHandler=()=>reject(new Error('Cancelado'));signal.addEventListener('abort',abortHandler);if(signal.aborted)abortHandler();}
+      timer=setTimeout(()=>{const error=new Error('Tempo excedido');cancel(error);reject(error);},options.timeoutMs);
+      if(signal){abortHandler=()=>{const error=new Error('Cancelado');cancel(error);reject(error);};signal.addEventListener('abort',abortHandler);if(signal.aborted)abortHandler();}
     });
     try{return await Promise.race([work,timeout]);}
     finally{clearTimeout(timer);if(signal && abortHandler)signal.removeEventListener('abort',abortHandler);}
@@ -764,14 +768,13 @@ async function getStreams(tmdbId,mediaType,season,episode) {
   // re-enable sampling/HEAD or suppress all links as unverified.
   settings.probeMode='off';
   settings.allowUnverified=true;
-  const torboxApiKey=String(settings.torboxApiKey||'').trim();
-  if(torboxApiKey){
+  const plan=KazujiCatalog.createPlan(settings);
+  if(plan.hasTorbox){
     if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
     if(settings.settleMs==null || settings.settleMs==='')settings.settleMs=2500;
   }
   // A quality supplier cannot be widened by stale toggles or advanced settings.
   if(QUALITY_PROFILE)settings.qualities=[QUALITY_PROFILE.quality];
-  const plan=KazujiCatalog.createPlan(settings);
   const config=KazujiCore.normalizeConfig({...settings,manifests:plan.manifests,torrentMode:'off'});
   const engine=KazujiCore.createAggregator({request:nativeTransport(config.sourceConcurrency+1),output:'native',tmdbApiKey:globalThis.TMDB_API_KEY||'',prepareManifest:plan.prepareManifest});
   const result=await engine.aggregate({id:String(tmdbId),type:mediaType,season,episode},config);

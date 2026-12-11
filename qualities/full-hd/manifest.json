@@ -1,13 +1,13 @@
 {
   "name": "Kazuji Media",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Fontes embutidas, TorBox e fornecedores separados por qualidade.",
   "author": "joaovpimenta",
   "scrapers": [
     {
       "id": "kazuji-full-hd",
       "name": "Full HD",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "filename": "provider.js",
       "supportedTypes": [
         "movie",

@@ -45,9 +45,11 @@ const KazujiCatalog = (() => {
   ].map(([id,name,url,configure,setup])=>({id,name,url,kind:configure||setup?'torbox':'http',configure,setup}));
   // Successful opaque configuration references only, bounded to this JS runtime.
   const references=new Map();
-  function createPlan(settings) {
-    const rawKey=String(settings.torboxApiKey||'').trim();
-    const key=rawKey.length<=512 && !/[\x00-\x20\x7f]/.test(rawKey)?rawKey:'';
+  function createPlan(settings={}) {
+    const rawKey=typeof settings.torboxApiKey==='string'?settings.torboxApiKey.trim():'';
+    let key=rawKey.length<=512 && !/[\x00-\x20\x7f]/.test(rawKey)?rawKey:'';
+    // Reject malformed Unicode before constructing any encoded addon URL.
+    try{encodeURIComponent(key);}catch{key='';}
     const factories=new Map(),manifests=[];
     for(const source of sources){
       if(source.kind==='torbox' && !key)continue;
@@ -72,7 +74,7 @@ const KazujiCatalog = (() => {
       return resolved;
     }
     // Old per-source switches, custom manifests, and advanced overrides are ignored.
-    return {manifests,prepareManifest};
+    return {manifests,prepareManifest,hasTorbox:!!key};
   }
   return {profiles,sources,createPlan};
 })();

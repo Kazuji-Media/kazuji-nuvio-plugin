@@ -1,7 +1,31 @@
 'use strict';
-const {test}=require('node:test');
+const {test,beforeEach}=require('node:test');
 const assert=require('node:assert/strict');
-const {createAggregator,normalizeConfig,quality,audioLanguages,supports,resourceUrl,resolveHttpUrl}=require('../src/aggregator');
+const {createAggregator:makeAggregator,normalizeConfig,quality,audioLanguages,supports,resourceUrl,resolveHttpUrl}=require('../src/aggregator');
+// Network fixtures and their deadlines share virtual time. CPU contention on
+// the host must not turn a four-millisecond sample into a slow/dead stream.
+let timers;
+beforeEach(context=>{
+  timers=context.mock.timers;
+  timers.enable({apis:['Date','setTimeout'],now:0});
+});
+async function advanceUntil(promise) {
+  let settled=false,value,error;
+  promise.then(result=>{value=result;settled=true;},reason=>{error=reason;settled=true;});
+  for(let elapsed=0;!settled && elapsed<=21000;elapsed++) {
+    // Drain the bounded chain of async manifest/metadata/probe continuations
+    // before advancing time, including a source finishing at the deadline.
+    for(let turn=0;turn<64 && !settled;turn++)await Promise.resolve();
+    if(!settled)timers.tick(1);
+  }
+  assert.ok(settled,'operation exceeded the virtual time budget');
+  if(error)throw error;
+  return value;
+}
+function createAggregator(options) {
+  const engine=makeAggregator(options);
+  return {aggregate:(...args)=>advanceUntil(engine.aggregate(...args))};
+}
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const manifest={id:'test',name:'Example',types:['movie','series'],resources:['stream'],idPrefixes:['tt']};
 function response(value,headers={},url='https://source.example/video.mp4'){
@@ -154,7 +178,7 @@ test('returns before a stalled source, aborts outstanding work and never mutates
   const s=setup({streams:{'a.example':[stream(1080)],'b.example':[stream(2160)]},delays:{[slow]:220},config:{manifests:['https://a.example/manifest.json','https://b.example/manifest.json'],settleMs:25}});
   const result=await s.run();assert.equal(result.streams.length,1);assert.ok(result.stats.elapsedMs<180);
   assert.ok(s.calls.every(x=>x.opts.signal.aborted));
-  const before=JSON.stringify(result);await delay(250);assert.equal(JSON.stringify(result),before);
+  const before=JSON.stringify(result);await advanceUntil(delay(250));assert.equal(JSON.stringify(result),before);
 });
 test('returns one approved winner for each quality sorted high first and deduplicates URLs',async()=>{
   const s=setup({streams:{'a.example':[stream(480),stream(720),stream(1080),stream(2160),stream(2160)]},config:{settleMs:100}});
@@ -401,4 +425,79 @@ test('native HTTP discards torrents and error schemes',async()=>{
   const result=await engine.aggregate({id:'tt123',type:'movie'},{manifests:['https://source.example/manifest.json'],qualities:[1080],probeMode:'off',allowUnverified:true,settleMs:0,totalTimeoutMs:500});
   assert.equal(result.streams.length,1);assert.equal(result.streams[0].url,'https://media.example/video.mp4');
   assert.equal(result.stats.candidates,1);
+});
+
+test('source concurrency bounds combined manifest and stream requests',async()=>{
+  let active=0,maximum=0;
+  const engine=createAggregator({now:()=>0,request:async(url)=>{
+    active++;maximum=Math.max(maximum,active);
+    for(let step=0;step<(url.includes('/stream/')?8:2);step++)await Promise.resolve();
+    active--;
+    return response(url.endsWith('manifest.json')?manifest:{streams:[]});
+  }});
+  const result=await engine.aggregate({id:'tt123',type:'movie'},{
+    manifests:Array.from({length:8},(_,i)=>'https://source'+i+'.example/manifest.json'),
+    sourceConcurrency:2,totalTimeoutMs:1000,
+  });
+  assert.equal(result.stats.sources,8);assert.equal(maximum,2);assert.equal(active,0);
+});
+
+test('probe transport timeout is capped by the remaining aggregate budget',async()=>{
+  let clock=0,probeTimeout;
+  const engine=createAggregator({now:()=>clock,request:async(url,opts)=>{
+    if(url.endsWith('manifest.json'))return response(manifest);
+    if(url.includes('/stream/')){clock=450;return response({streams:[stream(1080)]});}
+    probeTimeout=opts.timeoutMs;
+    return response(new Uint8Array(262144),{'content-type':'video/mp4'},url);
+  }});
+  const result=await engine.aggregate({id:'tt123',type:'movie'},{
+    manifests:['https://a.example/manifest.json'],totalTimeoutMs:500,probeTimeoutMs:1400,
+  });
+  assert.equal(result.streams.length,1);assert.equal(probeTimeout,50);
+});
+
+test('bounded LRU cache retains hot manifests, expires metadata and never caches streams',async()=>{
+  let clock=0;
+  const counts=new Map();
+  const engine=createAggregator({now:()=>clock,tmdbApiKey:'test',request:async(url)=>{
+    counts.set(url,(counts.get(url)||0)+1);
+    if(url.endsWith('manifest.json'))return response(manifest);
+    if(url.includes('/stream/'))return response({streams:[]});
+    return response({imdb_id:'tt123'});
+  }});
+  const config={manifests:['https://a.example/manifest.json'],totalTimeoutMs:500};
+  const run=id=>engine.aggregate({id:String(id),type:'movie'},config);
+  await run(1);
+  const firstMetadata=[...counts.keys()].find(url=>url.includes('/movie/1?'));
+  await run(1);
+  assert.equal(counts.get(firstMetadata),1);
+  for(let id=2;id<=257;id++)await run(id);
+  assert.equal(counts.get(config.manifests[0]),1);
+  await run(1);
+  assert.equal(counts.get(firstMetadata),2,'least recently used metadata must be evicted');
+  assert.equal(counts.get('https://a.example/stream/movie/tt123.json'),259);
+  clock=600001;
+  await run(1);
+  assert.equal(counts.get(config.manifests[0]),2);
+  assert.equal(counts.get(firstMetadata),2);
+  clock=3600001;
+  await run(1);
+  assert.equal(counts.get(firstMetadata),3);
+});
+
+test('failed metadata and manifests are retried instead of cached',async()=>{
+  const counts=new Map();
+  const engine=createAggregator({tmdbApiKey:'test',request:async(url)=>{
+    const count=(counts.get(url)||0)+1;counts.set(url,count);
+    if(count===1)throw new Error('temporary failure');
+    if(url.endsWith('manifest.json'))return response(manifest);
+    if(url.includes('/stream/'))return response({streams:[]});
+    return response({imdb_id:'tt123'});
+  }});
+  const config={manifests:['https://a.example/manifest.json'],allowedRatings:['12']};
+  const input={id:'123',type:'movie'};
+  assert.equal((await engine.aggregate(input,config)).stats.ageBlocked,true);
+  assert.equal((await engine.aggregate(input,config)).stats.ageBlocked,true);
+  assert.equal(counts.size,2,'rating gate must prevent stream requests on both attempts');
+  assert.ok([...counts.values()].every(count=>count===2));
 });

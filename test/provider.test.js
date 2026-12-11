@@ -184,3 +184,30 @@ test('a rejected TorBox addon does not stop public HTTP or fall back to its publ
   assert.equal(calls.includes('https://torrentio.strem.fun/manifest.json'),false);
   assert.equal(calls.includes('https://indexabr.vercel.app/manifest.json'),false);
 });
+
+function sourceTransport(fetch){
+  const context=vm.createContext({module:{exports:{}},fetch,setTimeout,clearTimeout,Uint8Array});
+  vm.runInContext(fs.readFileSync(require.resolve('../src/provider'),'utf8'),context);
+  return vm.runInContext('nativeTransport(1)',context);
+}
+for(const reason of ['timeout','abort'])test('queued native request never starts after '+reason,async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let release;
+  const calls=[];
+  const request=sourceTransport(async url=>{
+    calls.push(url);
+    if(url==='first')await new Promise(resolve=>{release=resolve;});
+    return {status:200,headers:{get:()=>null},arrayBuffer:async()=>new ArrayBuffer(0),text:async()=>''};
+  });
+  const first=request('first',{timeoutMs:1000,maxBytes:100});
+  await new Promise(resolve=>setImmediate(resolve));
+  const controller=new AbortController();
+  const queued=request('queued',{timeoutMs:reason==='timeout'?10:1000,maxBytes:100,signal:controller.signal});
+  const rejected=assert.rejects(queued,reason==='timeout'?/Tempo excedido/:/Cancelado/);
+  if(reason==='abort')controller.abort();
+  else t.mock.timers.tick(10);
+  await rejected;
+  release();await first;
+  await request('last',{timeoutMs:1000,maxBytes:100});
+  assert.deepEqual(calls,['first','last']);
+});

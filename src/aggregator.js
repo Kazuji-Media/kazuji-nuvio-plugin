@@ -352,7 +352,7 @@ function createAggregator(options) {
     const stats = {sources:0,candidates:0,probes:0,failures:0,ageBlocked:false,elapsedMs:0};
     let closed = false, firstTimer, totalTimer;
     const winners = new Map(), fallback = new Map(), seen = new Set(), queue = [];
-    let pendingSources = 0, runningProbes = 0;
+    let pendingSources = 0, runningProbes = 0, metadataSettled = false;
     const parentSignal = rawInput.signal;
     let finish;
     const done = new Promise(resolve => {
@@ -374,16 +374,26 @@ function createAggregator(options) {
     if (!config.manifests.length || closed) {finish();return done;}
     async function request(url,params) {
       if (closed || now() >= deadline) throw new Error('Prazo encerrado');
-      return options.request(url,Object.assign({timeoutMs:Math.min(config.requestTimeoutMs,deadline-now()),maxBytes:1048576,signal:controller.signal},params));
+      const timeoutMs=Math.min(params.timeoutMs || config.requestTimeoutMs,deadline-now());
+      return options.request(url,Object.assign({maxBytes:1048576},params,{timeoutMs,signal:controller.signal}));
     }
     async function json(url,ttl) {
       const cached = cache.get(url);
-      if (cached && cached.expires > now()) return cached.value;
+      if (cached) {
+        cache.delete(url);
+        if (cached.expires > now()) {
+          // Refresh recency so frequently reused manifests survive metadata churn.
+          cache.set(url,cached);
+          return cached.value;
+        }
+      }
       const response = await request(url,{});
       if (response.status <200 || response.status>=300 || response.truncated) throw new Error('Resposta inválida');
       const value = JSON.parse(response.text);
       if (!value || typeof value !== 'object') throw new Error('JSON inválido');
       if (ttl && !closed) {
+        for (const [key,entry] of cache) if (entry.expires<=now()) cache.delete(key);
+        cache.delete(url);
         if (cache.size >= 256) cache.delete(cache.keys().next().value);
         cache.set(url,{value,expires:now()+ttl});
       }
@@ -395,7 +405,7 @@ function createAggregator(options) {
       winners.set(c.key,c);
       if (!firstTimer) firstTimer = setTimeout(finish,config.settleMs);
     }
-    function exhausted() { if (!pendingSources && !runningProbes && !queue.length) finish(); }
+    function exhausted() { if (metadataSettled && !pendingSources && !runningProbes && !queue.length) finish(); }
     function pump() {
       queue.sort((a,b)=>b.q-a.q || compare(a,b));
       while (!closed && queue.length && runningProbes<config.probeConcurrency) {
@@ -454,10 +464,9 @@ function createAggregator(options) {
     }
     async function sourceJob(manifestUrl) {
       try {
-        const loaded=await manifestLoads.get(manifestUrl);
-        if (closed) return;
-        if (!loaded) throw new Error('Manifesto indisponível');
-        const {manifest,url}=loaded;
+        const url=options.prepareManifest?await options.prepareManifest(manifestUrl,request):manifestUrl;
+        const manifest=await json(url,600000);
+        if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
         let id=streamId(ctx,'tt');
@@ -473,37 +482,24 @@ function createAggregator(options) {
       } catch (_) {stats.failures++;}
       finally {pendingSources--;exhausted();}
     }
-    // Load manifests concurrently with metadata; stream endpoints wait for the age gate.
-    const manifestLoads=new Map();
-    let manifestIndex=0;
-    const loadTasks=config.manifests.map(url=>{
-      let resolve;
-      const promise=new Promise(r=>{resolve=r;});
-      manifestLoads.set(url,promise);
-      return async()=>{try{
-        const target=options.prepareManifest?await options.prepareManifest(url,request):url;
-        resolve({manifest:await json(target,600000),url:target});
-      }catch(_){resolve(null);}};
+    // Each slot owns a complete manifest/stream job, bounding the combined
+    // addon request count instead of running two independent worker pools.
+    // Metadata still runs in parallel; every stream request waits for the gate.
+    const metadataReady=Promise.resolve().then(prepare).catch(()=>{
+      stats.failures++;
+      if(config.allowedRatings.length && config.unknownRating==='block') {
+        stats.ageBlocked=true;return false;
+      }
+      // TMDB-prefixed addons can work without metadata; never invent an IMDb id.
+      return true;
     });
-    async function manifestWorker(){while(!closed && manifestIndex<loadTasks.length)await loadTasks[manifestIndex++]();}
-    for(let i=0;i<Math.min(config.sourceConcurrency,loadTasks.length);i++)manifestWorker().catch(()=>{});
-    const manifestsReady = config.manifests.map(url=>()=>sourceJob(url));
-    // Metadata resolution is a single gate. An unavailable rating fails closed by default.
-    Promise.resolve().then(prepare).then(allowed=>{
-      if (closed || !allowed) {finish();return;}
-      pendingSources=manifestsReady.length;
-      if (!pendingSources) {finish();return;}
-      let index=0;
-      async function worker() {while(!closed && index<manifestsReady.length) await manifestsReady[index++]();}
-      for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++) worker().catch(()=>{});
-    }).catch(()=>{stats.failures++;if(config.allowedRatings.length && config.unknownRating==='block'){stats.ageBlocked=true;finish();}else{
-      // Without metadata, TMDB-prefixed addons can still work; never fabricate an IMDb id.
-      pendingSources=manifestsReady.length;
-      let index=0;
-      async function worker(){while(!closed && index<manifestsReady.length) await manifestsReady[index++]();}
-      for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++) worker().catch(()=>{});
-      if(!pendingSources)finish();
-    }});
+    metadataReady.then(allowed=>{metadataSettled=true;if(!allowed)finish();else exhausted();});
+    pendingSources=config.manifests.length;
+    let sourceIndex=0;
+    async function worker() {
+      while(!closed && sourceIndex<config.manifests.length) await sourceJob(config.manifests[sourceIndex++]);
+    }
+    for(let i=0;i<Math.min(config.sourceConcurrency,pendingSources);i++)worker().catch(()=>{});
     return done;
   }
   return {aggregate};

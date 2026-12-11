@@ -18,7 +18,26 @@ function publicAddress(ip) {
   }
   return false;
 }
-function createNodeTransport({allowPrivate=false,allowHttp=false}={}) {
+// Bound DNS as well as socket I/O. A timed-out OS lookup may finish later,
+// but must never open a connection after its caller has stopped waiting.
+function lookupWithin(lookup, hostname, deadline, signal) {
+  return new Promise((resolve,reject)=>{
+    let settled=false,timer;
+    const abort=()=>finish(new Error('Cancelado'));
+    function finish(error,value){
+      if(settled)return;settled=true;clearTimeout(timer);
+      if(signal)signal.removeEventListener('abort',abort);
+      error?reject(error):resolve(value);
+    }
+    if(signal&&signal.aborted){abort();return;}
+    const remaining=deadline-Date.now();
+    if(remaining<=0){finish(new Error('Tempo excedido'));return;}
+    if(signal)signal.addEventListener('abort',abort,{once:true});
+    timer=setTimeout(()=>finish(new Error('Tempo excedido')),remaining);
+    Promise.resolve().then(()=>lookup(hostname,{all:true})).then(value=>finish(null,value),error=>finish(error));
+  });
+}
+function createNodeTransport({allowPrivate=false,allowHttp=false,lookup=dns.lookup.bind(dns)}={}) {
   const agents={http:new http.Agent({keepAlive:true,maxSockets:32,maxTotalSockets:48}),https:new https.Agent({keepAlive:true,maxSockets:32,maxTotalSockets:48})};
   async function request(raw,options) {
     const deadline=Date.now()+options.timeoutMs;
@@ -26,7 +45,7 @@ function createNodeTransport({allowPrivate=false,allowHttp=false}={}) {
     for(let redirects=0;redirects<=4;redirects++){
       if(!['http:','https:'].includes(url.protocol)||(!allowHttp&&url.protocol==='http:')||url.username||url.password)throw new Error('URL não permitida');
       const hostname=url.hostname.replace(/^\[|\]$/g,'');
-      const records=net.isIP(hostname)?[{address:hostname,family:net.isIP(hostname)}]:await dns.lookup(hostname,{all:true});
+      const records=net.isIP(hostname)?[{address:hostname,family:net.isIP(hostname)}]:await lookupWithin(lookup,hostname,deadline,options.signal);
       if(!records.length||(!allowPrivate&&records.some(x=>!publicAddress(x.address))))throw new Error('Destino não público');
       const record=records[0];
       if(options.signal && options.signal.aborted)throw new Error('Cancelado');
