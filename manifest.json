@@ -1,13 +1,13 @@
 {
   "name": "Kazuji Media",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Fontes embutidas, TorBox e fornecedores separados por qualidade.",
   "author": "joaovpimenta",
   "scrapers": [
     {
       "id": "kazuji-4k",
       "name": "4K",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "filename": "qualities/4k/provider.js",
       "supportedTypes": [
         "movie",
@@ -22,7 +22,7 @@
     {
       "id": "kazuji-full-hd",
       "name": "Full HD",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "filename": "qualities/full-hd/provider.js",
       "supportedTypes": [
         "movie",
@@ -37,7 +37,7 @@
     {
       "id": "kazuji-hd",
       "name": "HD",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "filename": "qualities/hd/provider.js",
       "supportedTypes": [
         "movie",
@@ -52,7 +52,7 @@
     {
       "id": "kazuji-sd",
       "name": "SD",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "filename": "qualities/sd/provider.js",
       "supportedTypes": [
         "movie",
@@ -67,13 +67,13 @@
     {
       "id": "kazuji-unknown",
       "name": "Qualidade desconhecida",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "filename": "qualities/unknown/provider.js",
       "supportedTypes": [
         "movie",
         "tv"
       ],
-      "enabled": false,
+      "enabled": true,
       "hasSettings": true,
       "description": "Fontes automáticas · Qualidade desconhecida. HTTP direto e add-ons TorBox com uma única API key. Nuvio Mobile Full 0.5.4-beta ou runtime compatível.",
       "supportsExternalPlayer": true,

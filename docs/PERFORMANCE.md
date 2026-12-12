@@ -2,11 +2,11 @@
 
 ## Melhorias desta revisão
 
-O motor usa um único grupo de workers para carregar manifestos e consultar streams. `sourceConcurrency: 8` limita o conjunto das duas etapas, com TMDB em paralelo. Toda busca de streams continua aguardando a decisão do filtro etário. Uma fonte lenta ocupa seu slot até terminar ou vencer seu prazo; outras fontes continuam nos slots disponíveis.
+O motor usa um único grupo de workers para carregar manifestos e consultar streams. `sourceConcurrency: 8` limita o conjunto das duas etapas no servidor e no plugin JS. O bridge nativo do Nuvio Desktop pode ignorar cancelamento: um fetch já iniciado continua ocupando o slot físico, mesmo após o timeout lógico. Com quatro workers, os primeiros fetches pendentes impediram uma fonte saudável no fim da fila de iniciar antes do prazo. Concorrência 8 permite que todos os oito fornecedores HTTP padrão comecem; preferências salvas de concorrência continuam prevalecendo. TMDB continua em paralelo. Toda busca de streams continua aguardando a decisão do filtro etário.
 
 O cache de JSON passa a usar recência de acesso (LRU), com até 256 entradas por motor e descarte de expiradas. Mantém os TTLs existentes e não guarda respostas de streams. No servidor, o motor vive entre buscas. No adaptador Nuvio, um motor é criado por execução: não há promessa de cache entre fornecedores ou chamadas, nem deduplicação de consultas simultâneas entre agregações.
 
-O timeout de cada requisição, inclusive sondagens de vídeo, é limitado ao tempo restante da busca. No Node, DNS também entra nesse prazo e aceita cancelamento; a consulta do sistema operacional pode continuar internamente, mas seu resultado tardio não abre uma conexão. A validação de IP e o DNS pinning permanecem ativos.
+O timeout de cada requisição, inclusive sondagens de vídeo, é limitado ao tempo restante da busca. Os padrões do plugin JS são 8 s por requisição e 12 s de seleção, para acomodar os vários segundos observados no bridge; valores configurados explicitamente prevalecem. No Node, os padrões são 2,2 s e 6,5 s. DNS também entra no prazo Node e aceita cancelamento; a consulta do sistema operacional pode continuar internamente, mas seu resultado tardio não abre uma conexão. A validação de IP e o DNS pinning permanecem ativos.
 
 No Nuvio, pedidos que vencem ou são cancelados enquanto aguardam na fila são removidos antes de iniciar `fetch`. Um fetch nativo já iniciado continua sujeito às limitações do aplicativo, descritas em [NUVIO.md](NUVIO.md).
 

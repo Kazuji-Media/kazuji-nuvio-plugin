@@ -9,7 +9,7 @@ const KazujiCatalog = (() => {
     {id:'full-hd',name:'Full HD',quality:1080,enabled:true},
     {id:'hd',name:'HD',quality:720,enabled:true},
     {id:'sd',name:'SD',quality:480,enabled:true},
-    {id:'unknown',name:'Qualidade desconhecida',quality:0,enabled:false},
+    {id:'unknown',name:'Qualidade desconhecida',quality:0,enabled:true},
   ];
   // QuickJS does not require Node's Buffer or the browser's btoa.
   function base64(value,urlSafe) {
@@ -262,13 +262,18 @@ function safeHeaders(raw) {
   }
   return out;
 }
-function supports(manifest,type,id) {
+function streamResourceForType(manifest,type) {
   const resources = Array.isArray(manifest.resources) ? manifest.resources : [];
   const stream = resources.find(x => x === 'stream' || (x && x.name === 'stream'));
-  if (!stream) return false;
+  if (!stream) return null;
   const types = typeof stream === 'object' && stream.types || manifest.types || [];
+  return types.includes(type) ? stream : null;
+}
+function supports(manifest,type,id) {
+  const stream=streamResourceForType(manifest,type);
+  if (!stream) return false;
   const prefixes = typeof stream === 'object' && stream.idPrefixes || manifest.idPrefixes || [];
-  return types.includes(type) && (!prefixes.length || prefixes.some(p => id.startsWith(p)));
+  return !prefixes.length || prefixes.some(p => id.startsWith(p));
 }
 function resourceUrl(manifestUrl,type,id) {
   const url = parseHttpUrl(manifestUrl);
@@ -552,15 +557,37 @@ function createAggregator(options) {
         if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
+        const resource=streamResourceForType(manifest,ctx.type);
+        if (!resource) return;
+        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
+        // Live contract verified for King VOD only: it declares IMDb IDs but
+        // accepts bare TMDB movie IDs. Do not extend this exception to series
+        // or to other IMDb-only addons.
+        const kingVodMovieFallback=ctx.type==='movie' && !!ctx.tmdbId && manifest.id==='org.kingvod.node' &&
+          parseHttpUrl(url).origin==='https://da5f663b4690-kingvod.baby-beamup.club' &&
+          prefixes.length===1 && prefixes[0]==='tt';
         let id=streamId(ctx,'tt');
-        if (!id || !supports(manifest,ctx.type,id)) id=streamId(ctx,'tmdb:');
-        if (!id || !supports(manifest,ctx.type,id)) return;
-        const response=await json(resourceUrl(url,ctx.type,id),0);
-        stats.sources++;
-        if (Array.isArray(response.streams)) {
-          const streams=response.streams.slice(0,300);
+        if (!id || !supports(manifest,ctx.type,id)) {
+          id=streamId(ctx,'tmdb:');
+          if(!id || !supports(manifest,ctx.type,id)){
+            if(kingVodMovieFallback)id=ctx.tmdbId;
+            else return;
+          }
+        }
+        let response;
+        try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
+        catch (_) {stats.failures++;}
+        let streams=Array.isArray(response&&response.streams)?response.streams:[];
+        // King VOD's observed movie contract also returns a direct result for
+        // the bare TMDB ID after an empty/failed IMDb lookup.
+        if(!streams.length && kingVodMovieFallback && id!==ctx.tmdbId){
+          try {response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;}
+          catch (_) {stats.failures++;}
+          streams=Array.isArray(response&&response.streams)?response.streams:[];
+        }
+        if (streams.length) {
           const source=String(manifest.name || manifest.id || 'Add-on').replace(/[\r\n]+/g,' ').slice(0,100);
-          if(!closed)ingest(streams,source);
+          if(!closed)ingest(streams.slice(0,300),source);
         }
       } catch (_) {stats.failures++;}
       finally {pendingSources--;exhausted();}
@@ -726,10 +753,21 @@ function nativeTransport(maxConcurrent) {
         const response=await fetch(url,{method:options.method||'GET',headers:options.headers||{},body:options.body,signal});
         const headers={};
         for(const key of ['content-type','content-range','content-length','accept-ranges','location']) headers[key]=response.headers.get(key)||'';
-        const bytes=new Uint8Array(await response.arrayBuffer());
-        const text=await response.text();
-        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,options.maxBytes),text,
-          truncated:bytes.length>options.maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
+        const maxBytes=Number.isFinite(options.maxBytes)?options.maxBytes:1048576;
+        let bytes=new Uint8Array(0),text,byteLength=0;
+        if(typeof response.clone==='function'){
+          // Fetch bodies are single-use; clone before reading both views.
+          const textResponse=response.clone();
+          bytes=new Uint8Array(await response.arrayBuffer());
+          text=await textResponse.text();byteLength=bytes.length;
+        }else{
+          // Nuvio's bridge response may not implement clone/arrayBuffer.
+          // Native video probes are disabled, so text is the only body view needed.
+          text=await response.text();
+          byteLength=typeof TextEncoder==='function'?new TextEncoder().encode(text).length:text.length;
+        }
+        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,maxBytes),text,
+          truncated:byteLength>maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
       } finally {active--;drain();}
     })();
     // Nuvio currently ignores fetch's signal; keep the physical slot until fetch settles.
@@ -768,10 +806,17 @@ async function getStreams(tmdbId,mediaType,season,episode) {
   settings.probeMode='off';
   settings.allowUnverified=true;
   const plan=KazujiCatalog.createPlan(settings);
-  if(plan.hasTorbox){
-    if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
-    if(settings.settleMs==null || settings.settleMs==='')settings.settleMs=2500;
-  }
+  // Nuvio Desktop's native fetch bridge can take several seconds to return a
+  // source manifest. These plugin defaults give it room to resolve results;
+  // explicit user settings still win and the app may wait for native jobs even
+  // after the aggregation deadline.
+  if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
+  if(settings.requestTimeoutMs==null || settings.requestTimeoutMs==='')settings.requestTimeoutMs=8000;
+  // The desktop bridge does not cancel native fetches after its Promise
+  // timeout. Let all eight public HTTP sources start instead of letting four
+  // pending bridges starve the tail of the source list. Saved values win.
+  if(settings.sourceConcurrency==null || settings.sourceConcurrency==='')settings.sourceConcurrency=8;
+  if(plan.hasTorbox && (settings.settleMs==null || settings.settleMs===''))settings.settleMs=2500;
   // A quality supplier cannot be widened by stale toggles or advanced settings.
   if(QUALITY_PROFILE)settings.qualities=[QUALITY_PROFILE.quality];
   const config=KazujiCore.normalizeConfig({...settings,manifests:plan.manifests,torrentMode:'off'});
@@ -807,9 +852,9 @@ function onSettings() {
     text('allowedRatings','Classificações permitidas','L,10,12','Vazio desativa o filtro. Use os códigos do país escolhido. Padrão BR: L,10,12,14,16,18. Bloqueia todo o título quando não permitido.'),
     text('country','País da classificação','BR','Código ISO: BR, US, GB, etc. Padrão BR.'),
     select('unknownRating','Título sem classificação',[['Bloquear','block'],['Permitir','allow']],'block','Aplicado quando há classificações permitidas configuradas.'),
-    text('totalTimeoutMs','Prazo de seleção (ms)','6500','De 500 a 20000 ms; inclui TMDB e fontes. O runtime do app pode aguardar requisições pendentes além desse prazo.'),
+    text('totalTimeoutMs','Prazo de seleção (ms)','12000','De 500 a 20000 ms; inclui TMDB e fontes. O runtime do app pode aguardar requisições pendentes além desse prazo.'),
     text('settleMs','Janela após primeira fonte (ms)','650','0 para concluir a seleção imediatamente; maior dá chance a outros idiomas/qualidades.'),
-    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":4,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
+    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":8,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
     {type:'info',label:'As fontes HTTP públicas funcionam sem chave. Add-ons TorBox são preparados automaticamente com a chave acima; fontes indisponíveis são ignoradas. A chave global do Nuvio não é importada automaticamente. Usa TMDB_API_KEY do app para metadados.'},
   ];
 }

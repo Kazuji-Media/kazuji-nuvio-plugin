@@ -279,6 +279,128 @@ test('absolute deadline returns even if transport never completes',async()=>{
   assert.equal(result.streams.length,0);assert.ok(Date.now()-start<1000);
 });
 
+test('King VOD retries a bare TMDB movie ID when the IMDb lookup has no mapping',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({id:'org.kingvod.node',name:'King VOD',types:['movie','series'],resources:['stream'],idPrefixes:['tt']},{},url);
+    if(url.endsWith('/329.json'))return response({streams:[stream(1080,'https://media.example/jurassic-park.mp4',{title:'Jurassic Park 1080p Dublado'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://da5f663b4690-kingvod.baby-beamup.club/manifest.json'],qualities:[1080],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.deepEqual(calls.map(url=>url.split('/').slice(-1)[0]),['manifest.json','329.json']);
+  assert.equal(result.streams.length,1);
+  assert.equal(result.streams[0].quality,'1080p');
+  assert.equal(result.streams[0].provider,'King VOD');
+  assert.equal(result.stats.candidates,1);
+});
+test('King VOD numeric fallback requires a movie stream resource',async()=>{
+  const manifestUrl='https://da5f663b4690-kingvod.baby-beamup.club/manifest.json';
+  for(const resources of [['meta'],[{name:'stream',types:['series']}]]){
+    const calls=[];
+    const engine=createAggregator({request:async url=>{
+      calls.push(url);
+      return response({id:'org.kingvod.node',types:['movie','series'],resources,idPrefixes:['tt']},{},url);
+    }});
+    await engine.aggregate({id:'329',type:'movie'},{manifests:[manifestUrl],totalTimeoutMs:500});
+    assert.deepEqual(calls,[manifestUrl]);
+  }
+});
+test('does not guess bare TMDB IDs for other IMDb-only addons',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({name:'IMDb-only addon',types:['movie'],resources:['stream'],idPrefixes:['tt']},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://addon.example/manifest.json'],qualities:[0],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.deepEqual(calls.map(url=>url.split('/').slice(-1)[0]),['manifest.json']);
+  assert.equal(result.streams.length,0);
+  assert.equal(result.stats.candidates,0);
+});
+test('King VOD contract permits its movie ID even without an IMDb mapping',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({id:'org.kingvod.node',name:'King VOD',types:['movie','series'],resources:['stream'],idPrefixes:['tt']},{},url);
+    if(url.endsWith('/329.json'))return response({streams:[stream(1080,'https://media.example/jurassic-park.mp4',{title:'Jurassic Park 1080p'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://da5f663b4690-kingvod.baby-beamup.club/manifest.json'],qualities:[1080],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.equal(calls.some(url=>url.endsWith('/329.json')),true);
+  assert.equal(result.streams.length,1);
+  assert.equal(result.stats.candidates,1);
+  assert.equal(result.stats.failures,0);
+});
+
+test('King VOD falls back from a mapped IMDb movie ID to its verified bare TMDB form',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'key',request:async url=>{
+    calls.push(url);
+    if(url.includes('api.themoviedb.org'))return response({imdb_id:'tt0107290',external_ids:{imdb_id:'tt0107290'}},{},url);
+    if(url.endsWith('/manifest.json'))return response({id:'org.kingvod.node',name:'King VOD',types:['movie','series'],resources:['stream'],idPrefixes:['tt']},{},url);
+    if(url.endsWith('/tt0107290.json'))throw new Error('IMDb lookup failed');
+    if(url.endsWith('/329.json'))return response({streams:[stream(0,'https://media.example/jurassic.mp4',{title:'Jurassic Park'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{manifests:['https://da5f663b4690-kingvod.baby-beamup.club/manifest.json'],qualities:[0],allowUnverified:true,probeMode:'off',resultMode:'all',settleMs:0,totalTimeoutMs:500});
+  assert.ok(calls.some(url=>url.endsWith('/tt0107290.json')));
+  assert.ok(calls.some(url=>url.endsWith('/329.json')));
+  assert.equal(result.streams.length,1,JSON.stringify({calls,stats:result.stats}));
+  assert.equal(result.streams[0].quality,'Qualidade desconhecida');
+  assert.equal(result.stats.failures,1);
+});
+
+test('King VOD keeps IMDb season and episode IDs and never falls back to bare series IDs',async()=>{
+  for(const episode of [1,2]){
+    const calls=[];
+    const engine=createAggregator({tmdbApiKey:'key',request:async url=>{
+      calls.push(url);
+      if(url.includes('api.themoviedb.org'))return response({imdb_id:'tt3581920',external_ids:{imdb_id:'tt3581920'}},{},url);
+      if(url.endsWith('/manifest.json'))return response({id:'org.kingvod.node',name:'King VOD',types:['movie','series'],resources:['stream'],idPrefixes:['tt']},{},url);
+      if(url.includes('/stream/series/'))return response({streams:[]},{},url);
+      throw new Error('Unexpected request');
+    }});
+    await engine.aggregate({id:'100088',type:'series',season:1,episode},{manifests:['https://da5f663b4690-kingvod.baby-beamup.club/manifest.json'],qualities:[1080],totalTimeoutMs:500});
+    assert.ok(calls.some(url=>url.endsWith('/tt3581920%3A1%3A'+episode+'.json')));
+    assert.equal(calls.some(url=>url.endsWith('/100088.json')||url.endsWith('/100088%3A1%3A'+episode+'.json')),false);
+  }
+});
+
+test('prefix-agnostic addon keeps season and episode when only the TMDB ID is available',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({name:'Generic source',types:['movie','series'],resources:['stream']},{},url);
+    if(url.includes('/stream/series/'))return response({streams:[]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  await engine.aggregate({id:'100088',type:'series',season:1,episode:2},{manifests:['https://generic.example/manifest.json'],qualities:[1080],totalTimeoutMs:500});
+  assert.ok(calls.some(url=>url.endsWith('/tmdb%3A100088%3A1%3A2.json')));
+  assert.equal(calls.some(url=>url.endsWith('/100088.json')||url.endsWith('/100088%3A1%3A2.json')),false);
+});
+
+test('King VOD does not relax its series prefix contract when no IMDb mapping exists',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({id:'org.kingvod.node',name:'King VOD',types:['movie','series'],resources:['stream'],idPrefixes:['tt']},{},url);
+    throw new Error('Unexpected stream request');
+  }});
+  const result=await engine.aggregate({id:'100088',type:'series',season:1,episode:2},{manifests:['https://da5f663b4690-kingvod.baby-beamup.club/manifest.json'],qualities:[1080],totalTimeoutMs:500});
+  assert.deepEqual(calls.map(url=>url.split('/').at(-1)),['manifest.json']);
+  assert.equal(result.streams.length,0);
+});
+
 test('defaults to one source per quality/audio group and inserts original audio before extra preferences',async()=>{
   const s=setup({meta:{original_language:'ja'},streams:{'a.example':[
     stream(1080,'https://video.example/en',{title:'1080p English'}),

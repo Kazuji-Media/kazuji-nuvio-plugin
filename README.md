@@ -11,21 +11,21 @@ Agregador completo de **add-ons Stremio HTTP**, com duas formas de instalação 
 
 O plugin JavaScript usa fontes HTTP públicas e add-ons que aceitam configuração automática com uma chave TorBox. Não há campos de manifestos nem controles por add-on. Fontes exclusivamente torrent ou que exigem outro login/credencial foram retiradas do catálogo nativo. Este projeto consulta o recurso `stream`; não executa código remoto de plugins JS, DEX ou extensões de navegador. O servidor HTTP opcional mantém sua configuração própria.
 
-## Fornecedores por qualidade · 1.2.1
+## Fornecedores por qualidade
 
-Adicione em **Plugins** do Nuvio Mobile Full: `https://joaovpimenta.github.io/kazuji-media/manifest.json`. Esse manifesto instala cinco fornecedores. Para instalar somente um, use seu manifesto individual:
+Adicione em **Plugins** do Nuvio Mobile Full: `https://kazuji-media.github.io/kazuji-nuvio-plugin/manifest.json`. Esse manifesto instala cinco fornecedores. Para instalar somente um, use seu manifesto individual:
 
 | Fornecedor | Resolução aceita | Manifesto individual |
 | --- | --- | --- |
-| 4K | 2160p | [4K](https://joaovpimenta.github.io/kazuji-media/qualities/4k/manifest.json) |
-| Full HD | 1080p | [Full HD](https://joaovpimenta.github.io/kazuji-media/qualities/full-hd/manifest.json) |
-| HD | 720p | [HD](https://joaovpimenta.github.io/kazuji-media/qualities/hd/manifest.json) |
-| SD | 480p | [SD](https://joaovpimenta.github.io/kazuji-media/qualities/sd/manifest.json) |
-| Qualidade desconhecida | Sem resolução identificável | [Desconhecida](https://joaovpimenta.github.io/kazuji-media/qualities/unknown/manifest.json) |
+| 4K | 2160p | [4K](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/4k/manifest.json) |
+| Full HD | 1080p | [Full HD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/full-hd/manifest.json) |
+| HD | 720p | [HD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/hd/manifest.json) |
+| SD | 480p | [SD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/sd/manifest.json) |
+| Qualidade desconhecida | Sem resolução identificável | [Desconhecida](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/unknown/manifest.json) |
 
-A qualidade é fixa, inclusive com configurações antigas ou JSON avançado. Qualidade desconhecida fica desativada por padrão: ative-a para aproveitar fontes sem resolução informada. Esses resultados não são rotulados artificialmente como HD/Full HD. Os fornecedores retornam todas as fontes elegíveis dentro dos limites de candidatos e prazo; o agrupamento é configurável. Fusion e os rótulos com metadados continuam funcionando.
+A qualidade é fixa, inclusive com configurações antigas ou JSON avançado. Em instalações novas, fontes sem resolução informada aparecem em **Qualidade desconhecida**. Se você já instalou o manifesto, atualize-o no Nuvio e confira o interruptor desse fornecedor. Se estiver desligado, ative-o para ver essas fontes. Os fornecedores retornam todas as fontes elegíveis dentro dos limites de candidatos e prazo; o agrupamento é configurável. Fusion e os rótulos com metadados continuam funcionando.
 
-Instale o manifesto combinado **ou** os individuais. Instalar ambos duplica fornecedores: o Nuvio usa a URL do repositório e o ID para identificá-los. Na migração, os novos fornecedores têm IDs próprios e **não herdam** as configurações do antigo Kazuji: preencha chave e preferências em cada um. O plugin com um único fornecedor está em [legacy/manifest.json](https://joaovpimenta.github.io/kazuji-media/legacy/manifest.json); `providers/kazuji.js` também continua sendo gerado.
+Instale o manifesto combinado **ou** os individuais. Instalar ambos duplica fornecedores: o Nuvio usa a URL do repositório e o ID para identificá-los. Na migração, os novos fornecedores têm IDs próprios e **não herdam** as configurações do antigo Kazuji: preencha chave e preferências em cada um. O plugin com um único fornecedor está em [legacy/manifest.json](https://kazuji-media.github.io/kazuji-nuvio-plugin/legacy/manifest.json); `providers/kazuji.js` também continua sendo gerado.
 
 ### TorBox sem servidor Kazuji
 
@@ -53,7 +53,7 @@ Veja [as fontes e os contratos verificados](docs/SOURCES.md) e [o fluxo TorBox](
 6. No plugin nativo, usa a velocidade declarada pela fonte, quando disponível, **sem requisitar os vídeos**. O add-on HTTP pode testar amostras em paralelo no servidor.
 7. Após a primeira fonte aceita, aguarda uma janela curta (650 ms por padrão; 2500 ms no JS com TorBox sem valor salvo) para permitir outras qualidades/idiomas. O agregador legado/HTTP retorna, por padrão, **uma fonte por qualidade e idioma**; os novos fornecedores usam todas as fontes elegíveis, em ordem decrescente de resolução. Se as buscas terminarem, retorna antes. A quantidade e o agrupamento são configuráveis.
 
-O prazo de seleção padrão é 6,5 segundos, incluindo TMDB. No servidor Node, conexões pendentes são canceladas e uma fonte pendurada não prende a resposta. **No plugin JS, esse prazo não garante o tempo de retorno ao app:** o runtime do Nuvio pode continuar aguardando requisições nativas mesmo depois de o motor concluir a seleção. Veja os limites abaixo. `settleMs: 0` favorece o primeiro resultado; uma janela maior permite mais alternativas. Não é possível devolver imediatamente o primeiro e, simultaneamente, garantir todas as qualidades de fontes ainda pendentes. O Nuvio espera uma única lista por execução, sem atualização incremental dentro do plugin.
+O servidor Node usa prazo global padrão de 6,5 segundos. O plugin JS usa 12 segundos, prazo de 8 segundos por requisição e concorrência 8. O bridge nativo do Nuvio Desktop pode ignorar cancelamento e manter fetches ativos após o prazo; concorrência 8 permite iniciar todos os oito fornecedores HTTP padrão, sem deixar uma fonte saudável no fim da lista atrás de quatro fetches pendentes. Valores salvos explicitamente prevalecem. No servidor Node, conexões pendentes são canceladas e uma fonte pendurada não prende a resposta. **No plugin JS, o prazo não garante o tempo de retorno ao app:** o runtime do Nuvio pode continuar aguardando requisições nativas mesmo depois de o motor concluir a seleção. `settleMs: 0` favorece o primeiro resultado; uma janela maior permite mais alternativas. Não é possível devolver imediatamente o primeiro e, simultaneamente, garantir todas as qualidades de fontes ainda pendentes. O Nuvio espera uma única lista por execução, sem atualização incremental dentro do plugin.
 
 Dentro de cada qualidade, prefere o primeiro idioma configurado, depois o idioma original da obra informado pelo TMDB, e então as preferências extras. Exemplo: `languages: ["pt-BR","en"]` com anime originalmente japonês resulta em 4K pt-BR → 4K ja → 4K en → 1080p pt-BR → 1080p ja → 1080p en, quando essas fontes existem. Áudios não preferidos vêm depois; desconhecidos ficam por último. Uma URL com múltiplos áudios entra no grupo de maior preferência, sem duplicação.
 
@@ -198,11 +198,11 @@ Os campos mais usados aparecem na interface. No plugin, use “Configuração av
 | `country` | `BR` | País ISO de duas letras para classificação |
 | `allowedRatings` | `[]` | Códigos exatos permitidos; vazio desativa filtro |
 | `unknownRating` | `block` | Bloquear ou permitir quando a classificação é desconhecida |
-| `totalTimeoutMs` | `6500` | Prazo global de 500–20000 ms |
+| `totalTimeoutMs` | `6500` no servidor; `12000` no JS | Prazo global de 500–20000 ms |
 | `settleMs` | `650` | Janela de 0–3000 ms após primeira fonte aceita |
-| `requestTimeoutMs` | `2200` | Prazo por requisição de metadados/fonte |
+| `requestTimeoutMs` | `2200` no servidor; `8000` no JS | Prazo por requisição de metadados/fonte |
 | `probeTimeoutMs` | `1400` | Prazo de todo o teste, inclusive etapas HLS |
-| `sourceConcurrency` | `8` | Concorrência por etapa de fontes |
+| `sourceConcurrency` | `8` no servidor e no JS | Concorrência por etapa de fontes |
 | `probeConcurrency` | `4` | Quantidade de testes simultâneos |
 | `maxCandidates` | `48` | Orçamento de candidatos únicos por busca |
 | `maxProbes` | `24` | Orçamento de testes por busca |

@@ -179,13 +179,18 @@ function safeHeaders(raw) {
   }
   return out;
 }
-function supports(manifest,type,id) {
+function streamResourceForType(manifest,type) {
   const resources = Array.isArray(manifest.resources) ? manifest.resources : [];
   const stream = resources.find(x => x === 'stream' || (x && x.name === 'stream'));
-  if (!stream) return false;
+  if (!stream) return null;
   const types = typeof stream === 'object' && stream.types || manifest.types || [];
+  return types.includes(type) ? stream : null;
+}
+function supports(manifest,type,id) {
+  const stream=streamResourceForType(manifest,type);
+  if (!stream) return false;
   const prefixes = typeof stream === 'object' && stream.idPrefixes || manifest.idPrefixes || [];
-  return types.includes(type) && (!prefixes.length || prefixes.some(p => id.startsWith(p)));
+  return !prefixes.length || prefixes.some(p => id.startsWith(p));
 }
 function resourceUrl(manifestUrl,type,id) {
   const url = parseHttpUrl(manifestUrl);
@@ -469,15 +474,37 @@ function createAggregator(options) {
         if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
+        const resource=streamResourceForType(manifest,ctx.type);
+        if (!resource) return;
+        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
+        // Live contract verified for King VOD only: it declares IMDb IDs but
+        // accepts bare TMDB movie IDs. Do not extend this exception to series
+        // or to other IMDb-only addons.
+        const kingVodMovieFallback=ctx.type==='movie' && !!ctx.tmdbId && manifest.id==='org.kingvod.node' &&
+          parseHttpUrl(url).origin==='https://da5f663b4690-kingvod.baby-beamup.club' &&
+          prefixes.length===1 && prefixes[0]==='tt';
         let id=streamId(ctx,'tt');
-        if (!id || !supports(manifest,ctx.type,id)) id=streamId(ctx,'tmdb:');
-        if (!id || !supports(manifest,ctx.type,id)) return;
-        const response=await json(resourceUrl(url,ctx.type,id),0);
-        stats.sources++;
-        if (Array.isArray(response.streams)) {
-          const streams=response.streams.slice(0,300);
+        if (!id || !supports(manifest,ctx.type,id)) {
+          id=streamId(ctx,'tmdb:');
+          if(!id || !supports(manifest,ctx.type,id)){
+            if(kingVodMovieFallback)id=ctx.tmdbId;
+            else return;
+          }
+        }
+        let response;
+        try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
+        catch (_) {stats.failures++;}
+        let streams=Array.isArray(response&&response.streams)?response.streams:[];
+        // King VOD's observed movie contract also returns a direct result for
+        // the bare TMDB ID after an empty/failed IMDb lookup.
+        if(!streams.length && kingVodMovieFallback && id!==ctx.tmdbId){
+          try {response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;}
+          catch (_) {stats.failures++;}
+          streams=Array.isArray(response&&response.streams)?response.streams:[];
+        }
+        if (streams.length) {
           const source=String(manifest.name || manifest.id || 'Add-on').replace(/[\r\n]+/g,' ').slice(0,100);
-          if(!closed)ingest(streams,source);
+          if(!closed)ingest(streams.slice(0,300),source);
         }
       } catch (_) {stats.failures++;}
       finally {pendingSources--;exhausted();}
