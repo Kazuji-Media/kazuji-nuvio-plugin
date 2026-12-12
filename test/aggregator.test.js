@@ -315,6 +315,24 @@ test('uses a bare TMDB number when an IMDb-only addon accepts it and no IMDb ID 
   assert.equal(result.streams[0].quality,'Qualidade desconhecida');
   assert.equal(result.stats.candidates,1);
 });
+test('retries a bare TMDB ID after the prefixed request errors and retains failure stats',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({name:'Prefix-agnostic addon',types:['movie'],resources:['stream']},{},url);
+    if(url.endsWith('/tmdb%3A329.json'))throw new Error('Upstream unavailable');
+    if(url.endsWith('/329.json'))return response({streams:[stream(1080,'https://media.example/jurassic-park.mp4',{title:'Jurassic Park 1080p'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://addon.example/manifest.json'],qualities:[1080],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.equal(calls.some(url=>url.endsWith('/329.json')),true);
+  assert.equal(result.streams.length,1);
+  assert.equal(result.stats.candidates,1);
+  assert.equal(result.stats.failures,1);
+});
 
 test('defaults to one source per quality/audio group and inserts original audio before extra preferences',async()=>{
   const s=setup({meta:{original_language:'ja'},streams:{'a.example':[

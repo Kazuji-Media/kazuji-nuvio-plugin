@@ -494,6 +494,7 @@ function createAggregator(options) {
           response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;
           streams=Array.isArray(response.streams)?response.streams:[];
         }
+        if(error && response)stats.failures++;
         if(error && !response)throw error;
         if (streams.length) {
           const source=String(manifest.name || manifest.id || 'Add-on').replace(/[\r\n]+/g,' ').slice(0,100);

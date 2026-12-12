@@ -3,8 +3,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-function sandbox(settings,fetch,defaults={},stats=[],filename='../providers/kazuji.js'){
-  const context=vm.createContext({module:{exports:{}},console:{info(message){stats.push(JSON.parse(message.slice('[Kazuji] '.length)));},warn(){}},setTimeout,clearTimeout,AbortController,Uint8Array,TextEncoder,TMDB_API_KEY:'key',KAZUJI_DEFAULT_CONFIG:defaults,SCRAPER_SETTINGS:settings,fetch});
+function sandbox(settings,fetch,defaults={},stats=[],filename='../providers/kazuji.js',tmdbKey='key',timer=setTimeout){
+  const context=vm.createContext({module:{exports:{}},console:{info(message){stats.push(JSON.parse(message.slice('[Kazuji] '.length)));},warn(){}},setTimeout:timer,clearTimeout,AbortController,Uint8Array,TextEncoder,TMDB_API_KEY:tmdbKey,KAZUJI_DEFAULT_CONFIG:defaults,SCRAPER_SETTINGS:settings,fetch});
   vm.runInContext(fs.readFileSync(require.resolve(filename),'utf8'),context);
   return context.module.exports;
 }
@@ -16,7 +16,7 @@ test('generated plugin exports the current Nuvio contract and settings schema',(
   const manifest=require('../manifest.json');assert.equal(manifest.scrapers[0].hasSettings,true);assert.equal(manifest.scrapers[0].filename,'qualities/4k/provider.js');
 });
 test('runs generated bundle without Node imports using the native fetch response shape',async()=>{
-  const calls=[];
+  const calls=[],timeouts=[];
   const fetch=async(url,options)=>{
     calls.push({url,options});let data;const bytes=new Uint8Array(0);
     if(url.includes('themoviedb'))data={imdb_id:'tt123'};
@@ -26,10 +26,35 @@ test('runs generated bundle without Node imports using the native fetch response
     const text=data?JSON.stringify(data):'';
     return{status:200,url,headers:{get:key=>key==='content-type'?'video/mp4':null},arrayBuffer:async()=>bytes.buffer,text:async()=>text};
   };
-  const plugin=sandbox({manifests:'https://source.example/manifest.json',qualities:'1080',settleMs:'0'},fetch);
+  const plugin=sandbox({manifests:'https://source.example/manifest.json',qualities:'1080',settleMs:'0'},fetch,{},[], '../providers/kazuji.js','key',(fn,ms,...args)=>{timeouts.push(ms);return setTimeout(fn,ms,...args);});
   const streams=await plugin.getStreams('123','movie');assert.equal(streams.length,1);assert.equal(streams[0].quality,'1080p');
+  assert.ok(timeouts.includes(8000));
   assert.equal(calls.some(x=>x.url.startsWith('https://media.example/')),false);
   assert.equal(calls.some(x=>x.options.method==='HEAD' || x.options.headers.Range),false);
+});
+
+test('unknown-quality JavaScript provider returns a public IMDb-only source for a TMDB ID without TorBox',async()=>{
+  const sources=require('../src/sources').sources.filter(source=>source.kind==='http');
+  const king=sources.find(source=>source.id==='kingvod'),calls=[],stats=[];
+  const fetch=async(url,options)=>{
+    calls.push({url,options});
+    const source=sources.find(item=>url.startsWith(item.url));
+    assert.ok(source,'unexpected source request');
+    let data;
+    if(url.endsWith('/manifest.json'))data={id:source.id==='kingvod'?'org.kingvod.node':'org.'+source.id,name:source.name,types:['movie'],resources:['stream'],idPrefixes:['tt']};
+    else data={streams:source.id==='kingvod'&&url.endsWith('/329.json')?[
+      {title:'Jurassic Park · Dublado',url:'https://media.example/jurassic-park.mp4'},
+    ]:[]};
+    const text=JSON.stringify(data);
+    return{status:200,url,headers:{get:()=>null},arrayBuffer:async()=>new TextEncoder().encode(text).buffer,text:async()=>text};
+  };
+  const rows=await sandbox({},fetch,{},stats,'../qualities/unknown/provider.js','').getStreams('329','movie');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].quality,'Qualidade desconhecida');
+  assert.equal(rows[0].provider,king.name);
+  assert.equal(rows[0].language,'pt-BR');
+  assert.equal(stats.at(-1).candidates,1);
+  assert.equal(calls.some(call=>call.url.includes('api.torbox.app')||call.url.includes('torrentio.')),false);
 });
 
 test('native plugin ignores legacy probes in saved settings, presets and advanced JSON',async()=>{
