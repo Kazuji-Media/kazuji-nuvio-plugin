@@ -1,10 +1,10 @@
 # PR #14 follow-up · 12/12/2026
 
-## Correções neste head
+## Correções verificadas no commit cfde4ea
 
 - O fallback numérico de TMDB agora exige o contrato observado do King VOD (`org.kingvod.node`, host oficial do add-on, prefixo `tt`) e só se aplica a filmes. A tentativa numérica ocorre quando o ID IMDb não está disponível, ou depois de uma consulta IMDb vazia/falha. Episódios mantêm `tt{id}:{temporada}:{episódio}` ou `tmdb:{id}:{temporada}:{episódio}` conforme o prefixo anunciado.
 - O plugin JS voltou à concorrência padrão 8, igual ao agregador Node. O bridge do Nuvio pode manter um fetch nativo ativo após timeout; quatro workers deixavam uma fonte tardia sem chance de iniciar. Os prazos JS de 12 s e 8 s permanecem por causa dos 7,5 s observados no bridge. Valores salvos explicitamente continuam vencendo os padrões.
-- O ajuste de leitura de `Response` e a política de qualidade foram mantidos. Qualidade desconhecida segue desabilitada por padrão. Não há TorBox implícito.
+- O ajuste de leitura de `Response` e a política de qualidade foram mantidos. Naquele commit, Qualidade desconhecida estava desabilitada por padrão. Não há TorBox implícito.
 
 ## Cobertura de fontes
 

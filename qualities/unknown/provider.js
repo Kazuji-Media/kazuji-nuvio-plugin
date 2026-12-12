@@ -9,7 +9,7 @@ const KazujiCatalog = (() => {
     {id:'full-hd',name:'Full HD',quality:1080,enabled:true},
     {id:'hd',name:'HD',quality:720,enabled:true},
     {id:'sd',name:'SD',quality:480,enabled:true},
-    {id:'unknown',name:'Qualidade desconhecida',quality:0,enabled:false},
+    {id:'unknown',name:'Qualidade desconhecida',quality:0,enabled:true},
   ];
   // QuickJS does not require Node's Buffer or the browser's btoa.
   function base64(value,urlSafe) {
@@ -716,7 +716,7 @@ function format(c,output,meta) {
 }
 module.exports={DEFAULTS,normalizeConfig,createAggregator,quality,audioLanguages,supports,resourceUrl,ratingAllowed,parseInput,resolveHttpUrl,candidate};
 
-const KAZUJI_QUALITY_PROFILE={"id":"unknown","name":"Qualidade desconhecida","quality":0,"enabled":false};
+const KAZUJI_QUALITY_PROFILE={"id":"unknown","name":"Qualidade desconhecida","quality":0,"enabled":true};
 'use strict';
 // Appended to aggregator.js by scripts/build.js; no external require at runtime.
 const KazujiCore = module.exports;

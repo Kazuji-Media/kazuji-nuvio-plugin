@@ -11,21 +11,21 @@ Agregador completo de **add-ons Stremio HTTP**, com duas formas de instalação 
 
 O plugin JavaScript usa fontes HTTP públicas e add-ons que aceitam configuração automática com uma chave TorBox. Não há campos de manifestos nem controles por add-on. Fontes exclusivamente torrent ou que exigem outro login/credencial foram retiradas do catálogo nativo. Este projeto consulta o recurso `stream`; não executa código remoto de plugins JS, DEX ou extensões de navegador. O servidor HTTP opcional mantém sua configuração própria.
 
-## Fornecedores por qualidade · 1.2.1
+## Fornecedores por qualidade
 
-Adicione em **Plugins** do Nuvio Mobile Full: `https://joaovpimenta.github.io/kazuji-media/manifest.json`. Esse manifesto instala cinco fornecedores. Para instalar somente um, use seu manifesto individual:
+Adicione em **Plugins** do Nuvio Mobile Full: `https://kazuji-media.github.io/kazuji-nuvio-plugin/manifest.json`. Esse manifesto instala cinco fornecedores. Para instalar somente um, use seu manifesto individual:
 
 | Fornecedor | Resolução aceita | Manifesto individual |
 | --- | --- | --- |
-| 4K | 2160p | [4K](https://joaovpimenta.github.io/kazuji-media/qualities/4k/manifest.json) |
-| Full HD | 1080p | [Full HD](https://joaovpimenta.github.io/kazuji-media/qualities/full-hd/manifest.json) |
-| HD | 720p | [HD](https://joaovpimenta.github.io/kazuji-media/qualities/hd/manifest.json) |
-| SD | 480p | [SD](https://joaovpimenta.github.io/kazuji-media/qualities/sd/manifest.json) |
-| Qualidade desconhecida | Sem resolução identificável | [Desconhecida](https://joaovpimenta.github.io/kazuji-media/qualities/unknown/manifest.json) |
+| 4K | 2160p | [4K](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/4k/manifest.json) |
+| Full HD | 1080p | [Full HD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/full-hd/manifest.json) |
+| HD | 720p | [HD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/hd/manifest.json) |
+| SD | 480p | [SD](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/sd/manifest.json) |
+| Qualidade desconhecida | Sem resolução identificável | [Desconhecida](https://kazuji-media.github.io/kazuji-nuvio-plugin/qualities/unknown/manifest.json) |
 
-A qualidade é fixa, inclusive com configurações antigas ou JSON avançado. Qualidade desconhecida fica desativada por padrão: ative-a para aproveitar fontes sem resolução informada. Esses resultados não são rotulados artificialmente como HD/Full HD. Os fornecedores retornam todas as fontes elegíveis dentro dos limites de candidatos e prazo; o agrupamento é configurável. Fusion e os rótulos com metadados continuam funcionando.
+A qualidade é fixa, inclusive com configurações antigas ou JSON avançado. Em instalações novas, fontes sem resolução informada aparecem em **Qualidade desconhecida**. Se você já instalou o manifesto, atualize-o no Nuvio e confira o interruptor desse fornecedor. Se estiver desligado, ative-o para ver essas fontes. Os fornecedores retornam todas as fontes elegíveis dentro dos limites de candidatos e prazo; o agrupamento é configurável. Fusion e os rótulos com metadados continuam funcionando.
 
-Instale o manifesto combinado **ou** os individuais. Instalar ambos duplica fornecedores: o Nuvio usa a URL do repositório e o ID para identificá-los. Na migração, os novos fornecedores têm IDs próprios e **não herdam** as configurações do antigo Kazuji: preencha chave e preferências em cada um. O plugin com um único fornecedor está em [legacy/manifest.json](https://joaovpimenta.github.io/kazuji-media/legacy/manifest.json); `providers/kazuji.js` também continua sendo gerado.
+Instale o manifesto combinado **ou** os individuais. Instalar ambos duplica fornecedores: o Nuvio usa a URL do repositório e o ID para identificá-los. Na migração, os novos fornecedores têm IDs próprios e **não herdam** as configurações do antigo Kazuji: preencha chave e preferências em cada um. O plugin com um único fornecedor está em [legacy/manifest.json](https://kazuji-media.github.io/kazuji-nuvio-plugin/legacy/manifest.json); `providers/kazuji.js` também continua sendo gerado.
 
 ### TorBox sem servidor Kazuji
 

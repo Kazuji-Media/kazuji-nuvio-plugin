@@ -166,6 +166,8 @@ test('combined and standalone manifests expose suppliers named after each qualit
   for(const scraper of manifest.scrapers){
     const standalone=require('../'+scraper.filename.replace('provider.js','manifest.json'));
     assert.equal(standalone.scrapers.length,1);assert.equal(standalone.scrapers[0].id,scraper.id);
+    assert.equal(scraper.enabled,true);
+    assert.equal(standalone.scrapers[0].enabled,true);
     assert.equal(standalone.scrapers[0].filename,'provider.js');
     const own=path.resolve(__dirname,'..',scraper.filename);
     assert.equal(fs.existsSync(own),true);
