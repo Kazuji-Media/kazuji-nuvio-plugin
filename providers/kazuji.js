@@ -552,15 +552,23 @@ function createAggregator(options) {
         if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
+        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
+        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
         let id=streamId(ctx,'tt');
-        if (!id || !supports(manifest,ctx.type,id)) id=streamId(ctx,'tmdb:');
-        if (!id || !supports(manifest,ctx.type,id)) return;
+        if (!id || !supports(manifest,ctx.type,id)) {
+          id=streamId(ctx,'tmdb:');
+          if(!id || !supports(manifest,ctx.type,id)){
+            // Some IMDb-only addons also accept bare TMDB numbers. Retain the
+            // original numeric ID as a fallback when metadata cannot supply
+            // an IMDb ID, while still requiring the manifest to support IMDb.
+            if(!ctx.imdbId && ctx.tmdbId && prefixes.length===1 && prefixes[0]==='tt' && supports(manifest,ctx.type,'tt-fallback'))id=ctx.tmdbId;
+            else return;
+          }
+        }
         let response,error;
         try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
         catch (e) {error=e;}
         let streams=Array.isArray(response&&response.streams)?response.streams:[];
-        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
-        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
         // Some prefix-agnostic addons accept a bare TMDB number but return no
         // results for the Stremio-standard "tmdb:<id>" form. Try that legacy
         // form only after an empty/failed response and only when no prefix was
@@ -738,10 +746,21 @@ function nativeTransport(maxConcurrent) {
         const response=await fetch(url,{method:options.method||'GET',headers:options.headers||{},body:options.body,signal});
         const headers={};
         for(const key of ['content-type','content-range','content-length','accept-ranges','location']) headers[key]=response.headers.get(key)||'';
-        const bytes=new Uint8Array(await response.arrayBuffer());
-        const text=await response.text();
-        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,options.maxBytes),text,
-          truncated:bytes.length>options.maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
+        const maxBytes=Number.isFinite(options.maxBytes)?options.maxBytes:1048576;
+        let bytes=new Uint8Array(0),text,byteLength=0;
+        if(typeof response.clone==='function'){
+          // Fetch bodies are single-use; clone before reading both views.
+          const textResponse=response.clone();
+          bytes=new Uint8Array(await response.arrayBuffer());
+          text=await textResponse.text();byteLength=bytes.length;
+        }else{
+          // Nuvio's bridge response may not implement clone/arrayBuffer.
+          // Native video probes are disabled, so text is the only body view needed.
+          text=await response.text();
+          byteLength=typeof TextEncoder==='function'?new TextEncoder().encode(text).length:text.length;
+        }
+        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,maxBytes),text,
+          truncated:byteLength>maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
       } finally {active--;drain();}
     })();
     // Nuvio currently ignores fetch's signal; keep the physical slot until fetch settles.

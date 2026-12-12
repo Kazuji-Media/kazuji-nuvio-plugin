@@ -469,15 +469,23 @@ function createAggregator(options) {
         if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
+        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
+        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
         let id=streamId(ctx,'tt');
-        if (!id || !supports(manifest,ctx.type,id)) id=streamId(ctx,'tmdb:');
-        if (!id || !supports(manifest,ctx.type,id)) return;
+        if (!id || !supports(manifest,ctx.type,id)) {
+          id=streamId(ctx,'tmdb:');
+          if(!id || !supports(manifest,ctx.type,id)){
+            // Some IMDb-only addons also accept bare TMDB numbers. Retain the
+            // original numeric ID as a fallback when metadata cannot supply
+            // an IMDb ID, while still requiring the manifest to support IMDb.
+            if(!ctx.imdbId && ctx.tmdbId && prefixes.length===1 && prefixes[0]==='tt' && supports(manifest,ctx.type,'tt-fallback'))id=ctx.tmdbId;
+            else return;
+          }
+        }
         let response,error;
         try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
         catch (e) {error=e;}
         let streams=Array.isArray(response&&response.streams)?response.streams:[];
-        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
-        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
         // Some prefix-agnostic addons accept a bare TMDB number but return no
         // results for the Stremio-standard "tmdb:<id>" form. Try that legacy
         // form only after an empty/failed response and only when no prefix was

@@ -35,10 +35,21 @@ function nativeTransport(maxConcurrent) {
         const response=await fetch(url,{method:options.method||'GET',headers:options.headers||{},body:options.body,signal});
         const headers={};
         for(const key of ['content-type','content-range','content-length','accept-ranges','location']) headers[key]=response.headers.get(key)||'';
-        const bytes=new Uint8Array(await response.arrayBuffer());
-        const text=await response.text();
-        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,options.maxBytes),text,
-          truncated:bytes.length>options.maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
+        const maxBytes=Number.isFinite(options.maxBytes)?options.maxBytes:1048576;
+        let bytes=new Uint8Array(0),text,byteLength=0;
+        if(typeof response.clone==='function'){
+          // Fetch bodies are single-use; clone before reading both views.
+          const textResponse=response.clone();
+          bytes=new Uint8Array(await response.arrayBuffer());
+          text=await textResponse.text();byteLength=bytes.length;
+        }else{
+          // Nuvio's bridge response may not implement clone/arrayBuffer.
+          // Native video probes are disabled, so text is the only body view needed.
+          text=await response.text();
+          byteLength=typeof TextEncoder==='function'?new TextEncoder().encode(text).length:text.length;
+        }
+        return {status:response.status,url:response.url||url,headers,bytes:bytes.subarray(0,maxBytes),text,
+          truncated:byteLength>maxBytes || /\n\.\.\.\[truncated\]$/.test(text)};
       } finally {active--;drain();}
     })();
     // Nuvio currently ignores fetch's signal; keep the physical slot until fetch settles.

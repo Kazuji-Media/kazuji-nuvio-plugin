@@ -190,6 +190,12 @@ function sourceTransport(fetch){
   vm.runInContext(fs.readFileSync(require.resolve('../src/provider'),'utf8'),context);
   return vm.runInContext('nativeTransport(1)',context);
 }
+test('native transport reads a standard Fetch Response body only once',async()=>{
+  const request=sourceTransport(async()=>new Response('{"streams":[]}',{status:200,headers:{'content-type':'application/json'}}));
+  const result=await request('https://source.example/manifest.json',{timeoutMs:1000,maxBytes:100});
+  assert.equal(result.text,'{"streams":[]}');
+  assert.equal(result.status,200);
+});
 for(const reason of ['timeout','abort'])test('queued native request never starts after '+reason,async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   let release;

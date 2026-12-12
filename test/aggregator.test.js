@@ -298,6 +298,23 @@ test('tries a bare TMDB ID for prefix-agnostic addons when the standard TMDB for
   assert.equal(result.streams[0].provider,'King VOD');
   assert.equal(result.stats.candidates,1);
 });
+test('uses a bare TMDB number when an IMDb-only addon accepts it and no IMDb ID is available',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({name:'IMDb-only addon',types:['movie'],resources:['stream'],idPrefixes:['tt']},{},url);
+    if(url.endsWith('/329.json'))return response({streams:[stream(0,'https://media.example/jurassic-park.mp4',{title:'Jurassic Park Dublado'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://addon.example/manifest.json'],qualities:[0],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.deepEqual(calls.map(url=>url.split('/').slice(-1)[0]),['manifest.json','329.json']);
+  assert.equal(result.streams.length,1);
+  assert.equal(result.streams[0].quality,'Qualidade desconhecida');
+  assert.equal(result.stats.candidates,1);
+});
 
 test('defaults to one source per quality/audio group and inserts original audio before extra preferences',async()=>{
   const s=setup({meta:{original_language:'ja'},streams:{'a.example':[
