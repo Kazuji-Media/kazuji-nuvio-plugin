@@ -279,6 +279,26 @@ test('absolute deadline returns even if transport never completes',async()=>{
   assert.equal(result.streams.length,0);assert.ok(Date.now()-start<1000);
 });
 
+test('tries a bare TMDB ID for prefix-agnostic addons when the standard TMDB form is empty',async()=>{
+  const calls=[];
+  const engine=createAggregator({tmdbApiKey:'',request:async url=>{
+    calls.push(url);
+    if(url.endsWith('/manifest.json'))return response({name:'King VOD',types:['movie'],resources:['stream']},{},url);
+    if(url.endsWith('/tmdb%3A329.json'))return response({streams:[]},{},url);
+    if(url.endsWith('/329.json'))return response({streams:[stream(1080,'https://media.example/jurassic-park.mp4',{title:'Jurassic Park 1080p Dublado'})]},{},url);
+    throw new Error('Unexpected request');
+  }});
+  const result=await engine.aggregate({id:'329',type:'movie'},{
+    manifests:['https://kingvod.example/manifest.json'],qualities:[1080],resultMode:'all',probeMode:'off',
+    allowUnverified:true,settleMs:0,totalTimeoutMs:500,
+  });
+  assert.deepEqual(calls.map(url=>url.split('/').slice(-1)[0]),['manifest.json','tmdb%3A329.json','329.json']);
+  assert.equal(result.streams.length,1);
+  assert.equal(result.streams[0].quality,'1080p');
+  assert.equal(result.streams[0].provider,'King VOD');
+  assert.equal(result.stats.candidates,1);
+});
+
 test('defaults to one source per quality/audio group and inserts original audio before extra preferences',async()=>{
   const s=setup({meta:{original_language:'ja'},streams:{'a.example':[
     stream(1080,'https://video.example/en',{title:'1080p English'}),

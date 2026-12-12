@@ -472,12 +472,24 @@ function createAggregator(options) {
         let id=streamId(ctx,'tt');
         if (!id || !supports(manifest,ctx.type,id)) id=streamId(ctx,'tmdb:');
         if (!id || !supports(manifest,ctx.type,id)) return;
-        const response=await json(resourceUrl(url,ctx.type,id),0);
-        stats.sources++;
-        if (Array.isArray(response.streams)) {
-          const streams=response.streams.slice(0,300);
+        let response,error;
+        try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
+        catch (e) {error=e;}
+        let streams=Array.isArray(response&&response.streams)?response.streams:[];
+        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
+        const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
+        // Some prefix-agnostic addons accept a bare TMDB number but return no
+        // results for the Stremio-standard "tmdb:<id>" form. Try that legacy
+        // form only after an empty/failed response and only when no prefix was
+        // declared; explicit IMDb/TMDB prefix contracts remain authoritative.
+        if(!streams.length && !ctx.imdbId && ctx.tmdbId && id==='tmdb:'+ctx.tmdbId && !prefixes.length){
+          response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;
+          streams=Array.isArray(response.streams)?response.streams:[];
+        }
+        if(error && !response)throw error;
+        if (streams.length) {
           const source=String(manifest.name || manifest.id || 'Add-on').replace(/[\r\n]+/g,' ').slice(0,100);
-          if(!closed)ingest(streams,source);
+          if(!closed)ingest(streams.slice(0,300),source);
         }
       } catch (_) {stats.failures++;}
       finally {pendingSources--;exhausted();}
