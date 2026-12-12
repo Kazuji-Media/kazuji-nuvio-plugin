@@ -179,13 +179,18 @@ function safeHeaders(raw) {
   }
   return out;
 }
-function supports(manifest,type,id) {
+function streamResourceForType(manifest,type) {
   const resources = Array.isArray(manifest.resources) ? manifest.resources : [];
   const stream = resources.find(x => x === 'stream' || (x && x.name === 'stream'));
-  if (!stream) return false;
+  if (!stream) return null;
   const types = typeof stream === 'object' && stream.types || manifest.types || [];
+  return types.includes(type) ? stream : null;
+}
+function supports(manifest,type,id) {
+  const stream=streamResourceForType(manifest,type);
+  if (!stream) return false;
   const prefixes = typeof stream === 'object' && stream.idPrefixes || manifest.idPrefixes || [];
-  return types.includes(type) && (!prefixes.length || prefixes.some(p => id.startsWith(p)));
+  return !prefixes.length || prefixes.some(p => id.startsWith(p));
 }
 function resourceUrl(manifestUrl,type,id) {
   const url = parseHttpUrl(manifestUrl);
@@ -469,7 +474,8 @@ function createAggregator(options) {
         if (closed || !await metadataReady || closed) return;
         if (String(manifest.id||'').startsWith('org.kazuji.media.')) return;
         // Do not execute remote native JS manifests; HTTP stream protocol only.
-        const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
+        const resource=streamResourceForType(manifest,ctx.type);
+        if (!resource) return;
         const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
         // Live contract verified for King VOD only: it declares IMDb IDs but
         // accepts bare TMDB movie IDs. Do not extend this exception to series

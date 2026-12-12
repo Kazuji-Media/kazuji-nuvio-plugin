@@ -297,6 +297,18 @@ test('King VOD retries a bare TMDB movie ID when the IMDb lookup has no mapping'
   assert.equal(result.streams[0].provider,'King VOD');
   assert.equal(result.stats.candidates,1);
 });
+test('King VOD numeric fallback requires a movie stream resource',async()=>{
+  const manifestUrl='https://da5f663b4690-kingvod.baby-beamup.club/manifest.json';
+  for(const resources of [['meta'],[{name:'stream',types:['series']}]]){
+    const calls=[];
+    const engine=createAggregator({request:async url=>{
+      calls.push(url);
+      return response({id:'org.kingvod.node',types:['movie','series'],resources,idPrefixes:['tt']},{},url);
+    }});
+    await engine.aggregate({id:'329',type:'movie'},{manifests:[manifestUrl],totalTimeoutMs:500});
+    assert.deepEqual(calls,[manifestUrl]);
+  }
+});
 test('does not guess bare TMDB IDs for other IMDb-only addons',async()=>{
   const calls=[];
   const engine=createAggregator({tmdbApiKey:'',request:async url=>{
