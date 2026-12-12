@@ -23,3 +23,5 @@ Os padrões TorBox de 12 segundos e janela de 2,5 segundos só são aplicados qu
 Os testes verificam limite combinado de concorrência, recência e expiração do cache, isolamento das chaves de cache por URL, gate etário, orçamento de sondagem, fila cancelada e DNS tardio. Testes do motor usam tempo virtual para não confundir contenção de CPU do host com throughput da fonte. Os testes HTTP continuam usando servidores e sockets locais reais; o teste de integração de tamanho usa mínimo de Mbps zero para testar o contrato de metadados independentemente da carga da máquina.
 
 Não há medição de ganho percentual em rede real nem validação de reprodução em aparelho/conta TorBox nesta revisão. Os ganhos comprovados são estruturais: menos trabalho após cancelamento, limite efetivo de concorrência e retenção de cache por uso. Nenhum prazo do JavaScript garante o tempo total que o Nuvio leva para entregar os resultados.
+
+Para medir esses intervalos no PC e conferir as coleções no mesmo cliente, siga o [roteiro de testes do Nuvio Desktop](TESTES-NUVIO.md).
