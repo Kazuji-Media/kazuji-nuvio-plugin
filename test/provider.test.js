@@ -57,6 +57,47 @@ test('unknown-quality JavaScript provider returns a public IMDb-only source for 
   assert.equal(calls.some(call=>call.url.includes('api.torbox.app')||call.url.includes('torrentio.')),false);
 });
 
+test('default JS scheduling starts a healthy source after five bridge fetches ignore cancellation',async()=>{
+  const sources=require('../src/sources').sources.filter(source=>source.kind==='http');
+  const calls=[],startedAt=Date.now(),active=new Set();
+  let peakActive=0;
+  const fetch=async(url,options)=>{
+    const source=sources.find(item=>url.startsWith(item.url));
+    assert.ok(source,'unexpected request '+url);
+    calls.push({source:source.id,url,signal:options.signal});
+    active.add(source.id);peakActive=Math.max(peakActive,active.size);
+    const index=sources.indexOf(source);
+    if(index<5)return new Promise(()=>{}); // This native bridge ignores AbortSignal.
+    let data;
+    if(url.endsWith('/manifest.json'))data={id:'org.'+source.id,name:source.name,types:['movie'],resources:['stream']};
+    else data={streams:source.id==='nexus'?[{title:'Open movie 720p',url:'https://media.example/open-movie.mp4'}]:[]};
+    await new Promise(resolve=>setTimeout(resolve,20));
+    active.delete(source.id);
+    const text=JSON.stringify(data);
+    return{status:200,url,headers:{get:()=>null},arrayBuffer:async()=>new TextEncoder().encode(text).buffer,text:async()=>text};
+  };
+  const plugin=sandbox({requestTimeoutMs:'300',totalTimeoutMs:'500',settleMs:'0',resultMode:'all'},fetch,{},[], '../qualities/hd/provider.js','');
+  const rows=await plugin.getStreams('329','movie');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].quality,'720p');
+  assert.equal(rows[0].provider,'Nexus');
+  assert.ok(calls.some(call=>call.source==='nexus'&&call.url.endsWith('/manifest.json')));
+  assert.ok(Date.now()-startedAt<400);
+  assert.ok(peakActive>=8,'expected eight public manifests to start before pending bridges settle');
+});
+
+test('an explicit saved concurrency preference still wins over the JS default',async()=>{
+  const calls=[];
+  const fetch=(url,options)=>{
+    calls.push({url,options});
+    return new Promise(()=>{});
+  };
+  const plugin=sandbox({requestTimeoutMs:'1000',totalTimeoutMs:'100',settleMs:'0',advancedJson:'{"sourceConcurrency":2}'},fetch,{},[], '../qualities/hd/provider.js','');
+  const rows=await plugin.getStreams('329','movie');
+  assert.equal(rows.length,0);
+  assert.equal(calls.filter(call=>call.url.endsWith('/manifest.json')).length,2);
+});
+
 test('native plugin ignores legacy probes in saved settings, presets and advanced JSON',async()=>{
   for(const mode of ['sample','head','off']){
     const calls=[],stats=[];

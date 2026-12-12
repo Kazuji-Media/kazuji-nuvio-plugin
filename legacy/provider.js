@@ -554,31 +554,31 @@ function createAggregator(options) {
         // Do not execute remote native JS manifests; HTTP stream protocol only.
         const resource=(manifest.resources||[]).find(x=>x==='stream'||(x&&x.name==='stream'));
         const prefixes=typeof resource==='object'&&resource.idPrefixes||manifest.idPrefixes||[];
+        // Live contract verified for King VOD only: it declares IMDb IDs but
+        // accepts bare TMDB movie IDs. Do not extend this exception to series
+        // or to other IMDb-only addons.
+        const kingVodMovieFallback=ctx.type==='movie' && !!ctx.tmdbId && manifest.id==='org.kingvod.node' &&
+          parseHttpUrl(url).origin==='https://da5f663b4690-kingvod.baby-beamup.club' &&
+          prefixes.length===1 && prefixes[0]==='tt';
         let id=streamId(ctx,'tt');
         if (!id || !supports(manifest,ctx.type,id)) {
           id=streamId(ctx,'tmdb:');
           if(!id || !supports(manifest,ctx.type,id)){
-            // Some IMDb-only addons also accept bare TMDB numbers. Retain the
-            // original numeric ID as a fallback when metadata cannot supply
-            // an IMDb ID, while still requiring the manifest to support IMDb.
-            if(!ctx.imdbId && ctx.tmdbId && prefixes.length===1 && prefixes[0]==='tt' && supports(manifest,ctx.type,'tt-fallback'))id=ctx.tmdbId;
+            if(kingVodMovieFallback)id=ctx.tmdbId;
             else return;
           }
         }
-        let response,error;
+        let response;
         try {response=await json(resourceUrl(url,ctx.type,id),0);stats.sources++;}
-        catch (e) {error=e;}
+        catch (_) {stats.failures++;}
         let streams=Array.isArray(response&&response.streams)?response.streams:[];
-        // Some prefix-agnostic addons accept a bare TMDB number but return no
-        // results for the Stremio-standard "tmdb:<id>" form. Try that legacy
-        // form only after an empty/failed response and only when no prefix was
-        // declared; explicit IMDb/TMDB prefix contracts remain authoritative.
-        if(!streams.length && !ctx.imdbId && ctx.tmdbId && id==='tmdb:'+ctx.tmdbId && !prefixes.length){
-          response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;
-          streams=Array.isArray(response.streams)?response.streams:[];
+        // King VOD's observed movie contract also returns a direct result for
+        // the bare TMDB ID after an empty/failed IMDb lookup.
+        if(!streams.length && kingVodMovieFallback && id!==ctx.tmdbId){
+          try {response=await json(resourceUrl(url,ctx.type,ctx.tmdbId),0);stats.sources++;}
+          catch (_) {stats.failures++;}
+          streams=Array.isArray(response&&response.streams)?response.streams:[];
         }
-        if(error && response)stats.failures++;
-        if(error && !response)throw error;
         if (streams.length) {
           const source=String(manifest.name || manifest.id || 'Add-on').replace(/[\r\n]+/g,' ').slice(0,100);
           if(!closed)ingest(streams.slice(0,300),source);
@@ -806,7 +806,10 @@ async function getStreams(tmdbId,mediaType,season,episode) {
   // after the aggregation deadline.
   if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
   if(settings.requestTimeoutMs==null || settings.requestTimeoutMs==='')settings.requestTimeoutMs=8000;
-  if(settings.sourceConcurrency==null || settings.sourceConcurrency==='')settings.sourceConcurrency=4;
+  // The desktop bridge does not cancel native fetches after its Promise
+  // timeout. Let all eight public HTTP sources start instead of letting four
+  // pending bridges starve the tail of the source list. Saved values win.
+  if(settings.sourceConcurrency==null || settings.sourceConcurrency==='')settings.sourceConcurrency=8;
   if(plan.hasTorbox && (settings.settleMs==null || settings.settleMs===''))settings.settleMs=2500;
   // A quality supplier cannot be widened by stale toggles or advanced settings.
   if(QUALITY_PROFILE)settings.qualities=[QUALITY_PROFILE.quality];
@@ -845,7 +848,7 @@ function onSettings() {
     select('unknownRating','Título sem classificação',[['Bloquear','block'],['Permitir','allow']],'block','Aplicado quando há classificações permitidas configuradas.'),
     text('totalTimeoutMs','Prazo de seleção (ms)','12000','De 500 a 20000 ms; inclui TMDB e fontes. O runtime do app pode aguardar requisições pendentes além desse prazo.'),
     text('settleMs','Janela após primeira fonte (ms)','650','0 para concluir a seleção imediatamente; maior dá chance a outros idiomas/qualidades.'),
-    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":4,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
+    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":8,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
     {type:'info',label:'As fontes HTTP públicas funcionam sem chave. Add-ons TorBox são preparados automaticamente com a chave acima; fontes indisponíveis são ignoradas. A chave global do Nuvio não é importada automaticamente. Usa TMDB_API_KEY do app para metadados.'},
   ];
 }

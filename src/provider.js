@@ -94,7 +94,10 @@ async function getStreams(tmdbId,mediaType,season,episode) {
   // after the aggregation deadline.
   if(settings.totalTimeoutMs==null || settings.totalTimeoutMs==='')settings.totalTimeoutMs=12000;
   if(settings.requestTimeoutMs==null || settings.requestTimeoutMs==='')settings.requestTimeoutMs=8000;
-  if(settings.sourceConcurrency==null || settings.sourceConcurrency==='')settings.sourceConcurrency=4;
+  // The desktop bridge does not cancel native fetches after its Promise
+  // timeout. Let all eight public HTTP sources start instead of letting four
+  // pending bridges starve the tail of the source list. Saved values win.
+  if(settings.sourceConcurrency==null || settings.sourceConcurrency==='')settings.sourceConcurrency=8;
   if(plan.hasTorbox && (settings.settleMs==null || settings.settleMs===''))settings.settleMs=2500;
   // A quality supplier cannot be widened by stale toggles or advanced settings.
   if(QUALITY_PROFILE)settings.qualities=[QUALITY_PROFILE.quality];
@@ -133,7 +136,7 @@ function onSettings() {
     select('unknownRating','Título sem classificação',[['Bloquear','block'],['Permitir','allow']],'block','Aplicado quando há classificações permitidas configuradas.'),
     text('totalTimeoutMs','Prazo de seleção (ms)','12000','De 500 a 20000 ms; inclui TMDB e fontes. O runtime do app pode aguardar requisições pendentes além desse prazo.'),
     text('settleMs','Janela após primeira fonte (ms)','650','0 para concluir a seleção imediatamente; maior dá chance a outros idiomas/qualidades.'),
-    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":4,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
+    text('advancedJson','Configuração avançada JSON','{"sourceConcurrency":8,"maxCandidates":96}',QUALITY_PROFILE?'Ajustes descritos no README. A qualidade deste fornecedor é fixa. Testes de vídeo permanecem desativados.':'Ajustes descritos no README. Se definir qualities aqui, prevalece sobre os botões. Testes de vídeo permanecem desativados.'),
     {type:'info',label:'As fontes HTTP públicas funcionam sem chave. Add-ons TorBox são preparados automaticamente com a chave acima; fontes indisponíveis são ignoradas. A chave global do Nuvio não é importada automaticamente. Usa TMDB_API_KEY do app para metadados.'},
   ];
 }
