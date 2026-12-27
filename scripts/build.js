@@ -39,3 +39,20 @@ write('manifest.json',json(repository(scrapers)));
 write('legacy/manifest.json',json(repository([{...scrapers[0],id:'kazuji-media',name:'Kazuji Media',enabled:true,filename:'provider.js'}])));
 bundle('legacy/provider.js');
 console.log('Nuvio: '+profiles.length+' fornecedores, manifestos individuais e plugin legado verificados.');
+
+// Standalone repository. Never inherit the aggregators or their key forwarding.
+const instantVersion = '1.0.0';
+const instantCode = banner + ['metadata', 'matroska', 'torbox', 'provider']
+  .map(name => fs.readFileSync(path.join(root, 'src/instant', name + '.js'), 'utf8')).join('\n');
+new vm.Script(instantCode, {filename: 'instant/provider.js'});
+write('instant/provider.js', instantCode);
+const description = 'TorBox direto no Nuvio Mobile. Confere o arquivo e prioriza resolução e faixas brasileiras.';
+write('instant/manifest.json', json({
+  name: 'Kazuji Instant', version: instantVersion, author: 'Kazuji Media', description,
+  scrapers: [{
+    id: 'kazuji-instant', name: 'Kazuji Instant', version: instantVersion, filename: 'provider.js',
+    supportedTypes: ['movie', 'tv'], enabled: true, hasSettings: true, description,
+    supportsExternalPlayer: false,
+    logo: 'https://raw.githubusercontent.com/Kazuji-Media/kazuji-nuvio-plugin/main/assets/logo-nuvio.jpg',
+  }],
+}));
