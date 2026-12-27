@@ -263,3 +263,224 @@ test('wrong works, unnumbered requests, combined episodes, samples and contradic
   assert.equal((await plugin.getStreams('291','tv',1,2)).length,0);
   assert.deepEqual(api.calls.filter(c=>c.u.hostname==='webdav.torbox.app').map(c=>c.u.pathname),[]);
 });
+
+test('late MKV tracks require one bounded continuation and a consistent Content-Range', async () => {
+  const bytes = mkv();
+  const tracks = bytes.indexOf(Buffer.from('1654ae6b','hex'));
+  const extended = Buffer.alloc(262144);
+  const padding = Buffer.concat([Buffer.from('ec210000','hex'), Buffer.alloc(65536)]);
+  Buffer.concat([bytes.subarray(0,tracks), padding, bytes.subarray(tracks)]).copy(extended);
+  for (const mode of ['valid','wrong total','wrong start','ignored range','short','broken']) {
+    const ranges=[];
+    const api = service({handler(u,opts) {
+      if (u.hostname !== 'webdav.torbox.app') return;
+      const range = opts.headers.Range;
+      ranges.push(range);
+      const [,first,last] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);
+      const badStart=mode==='wrong start' && first>0;
+      const total=e2.size+(mode==='wrong total' && first>0 ? 1 : 0);
+      const content=mode==='broken' && first>0 ? Buffer.alloc(last-first+1) :
+        extended.subarray(first,last+(mode==='short' && first>0 ? 0 : 1));
+      return new Response(content, {status:mode==='ignored range' && first>0 ? 200 : 206,
+        headers:{'Content-Range':'bytes '+(badStart?0:first)+'-'+last+'/'+total}});
+    }});
+    const result=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(result.length, mode==='valid' ? 1 : 0, mode);
+    assert.deepEqual(ranges,['bytes=0-65535','bytes=65536-262143'],mode);
+  }
+});
+
+const be32 = n => { const buf = Buffer.alloc(4); buf.writeUInt32BE(n); return buf; };
+function box(type, ...chunks) {
+  const content = Buffer.concat(chunks.map(x=>Buffer.from(x)));
+  return Buffer.concat([be32(content.length+8),Buffer.from(type),content]);
+}
+function mp4({tail=false, lang='pt-BR',forced=false, codec='avc1', dub='', name='', title='', fake=false}={}) {
+  const blank=n=>Buffer.alloc(n);
+  function trak(type,code,tag,label,sample) {
+    const n=Array.from(code).reduce((v,c)=>v*32+c.charCodeAt(0)-96,0);
+    return box('trak',box('tkhd',be32(3),blank(80)),box('mdia',
+      box('mdhd',blank(20),be16(n),blank(2)),
+      ...(tag?[box('elng',blank(4),tag,[0])]:[]),
+      box('hdlr',blank(8),type,blank(12),label,[0]),
+      box('minf',box('stbl',box('stsd',blank(4),be32(1),sample)))));
+  }
+  const meta=box('moov',
+    trak('vide','und','','',box(codec,blank(24),be16(1920),be16(802),blank(50))),
+    trak('soun',dub?'por':'eng',dub,name,box('mp4a',blank(28))),
+    trak('sbtl','por',lang,title,box('tx3g',blank(8),be32(forced?0xc0000000:0),blank(26))));
+  const ftyp=box('ftyp','isom',be32(0),'mp42');
+  const data=box('mdat',blank(120000),...(fake?[meta]:[]));
+  return Buffer.concat([ftyp,...(fake?[data]:tail?[data,meta]:[meta,data])]);
+}
+
+test('MP4 and M4V inspect actual sample dimensions and language boxes, skipping mdat to reach a late moov', async () => {
+  for(const [options,approved] of [
+    [{},true], [{tail:true},true], [{lang:'pt-PT'},false], [{forced:true},false], [{title:'Forced'},false],
+    [{lang:''},false], [{lang:'',dub:'pt-BR'},true], [{dub:'por',lang:'',name:'Português (Brasil)'},true],
+    [{codec:'encv'},false], [{tail:true,fake:true},false],
+  ]){
+    const data=mp4(options);
+    const file=video(5,'Porto Leste S01E02 2160p.'+(options.tail?'m4v':'mp4'),data.length);
+    const ranges=[];
+    const api=service({downloads:[pack([file])],handler(u,opts){
+      if (u.hostname!=='webdav.torbox.app') return;
+      const [,first,last]=/^bytes=(\d+)-(\d+)$/.exec(opts.headers.Range).map(Number);
+      ranges.push([first,last]);
+      return new Response(data.subarray(first,last+1),{status:206,headers:{'content-range':'bytes '+first+'-'+last+'/'+file.size}});
+    }});
+    const rows=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(rows.length,+approved,JSON.stringify(options));
+    if(approved)assert.equal(rows[0].quality,'1080p');
+    if(options.tail&&approved) assert.equal(ranges[1][0],data.indexOf('moov')-4);
+    assert.ok(ranges.length<=2);
+  }
+});
+
+test('ambiguous track metadata, conflicting folder years and incoherent subtitles stay manual', async () => {
+  const secondVideo = element('ae',element('83',[1]),element('86','V_MPEG4/ISO/AVC'),
+    element('e0',element('b0',be16(1280)),element('ba',be16(720))));
+  const commentary = element('ae',element('83',[2]),element('86','A_AAC'),element('22b59d','pt-BR'),
+    element('55af',[1]));
+  for(const [reason,contents] of [
+    ['two video tracks', {other:[secondVideo]}],
+    ['audio in commentary track only', {audio:[],subs:[],other:[commentary]}],
+    ['region contradicted by name', {audio:[['pt-BR','PTPT']],subs:[]}],
+    ['forced suffix', {audio:['en'],subs:[['pt-BR','Português BR · Forçadas']]}],
+    ['commentary caption only', {audio:['en'],subs:[['pt-BR','Diretor - Comentário']]}],
+    ['English captions labeled Brazilian', {audio:['en'],subs:[['pt-BR','English (US)']]}],
+    ['implausible dimensions',{width:65535,height:40}],
+    ['metadata-free language marked DUAL',{audio:[['por','DUAL']],subs:[]}],
+  ]){
+    const api=service({media:{5:mkv(contents)}});
+    assert.equal((await ready(api).getStreams('291','tv',1,2)).length,0,reason);
+  }
+  const explicit=video(5,'Porto Leste (2026) S01E02.mkv');
+  const api=service({downloads:[pack([explicit],{name:'Porto Leste (1993) Remastered'})]});
+  assert.equal((await ready(api).getStreams('291','tv',1,2)).length,0);
+});
+
+test('Portuguese originals never count the same Brazilian track twice or conflate unqualified Portuguese', async () => {
+  for (const [lang,allowed] of [['pt-PT',false],['por',false],['pt-BR',true]]) {
+    const api=service({metadata:{...show,original_language:'pt',origin_country:['BR']},media:{5:mkv({audio:[lang]})}});
+    const rows=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(rows.length,+allowed,lang);
+    if(allowed)assert.equal(rows[0].language,'Áudio PT-BR · Leg. PT-BR');
+  }
+});
+
+test('library pages include confirmed TorBox web and usenet files and deduplicate paths across searches', async () => {
+  const low=video(1,'Pasta/Porto Leste S01E02 720p.mkv');
+  const high=video(2,'Pasta/Porto Leste S01E02 2160p.mkv');
+  const a=pack([low],{download_type:'webdl'});
+  const b=pack([high],{download_type:'usenet'});
+  const c=pack([high],{id:123});
+  const api=service({downloads:[a,b,c],media:{1:mkv({width:1280,height:534})},handler(u,opts,json){
+    if(!u.pathname.endsWith('/downloads/search'))return;
+    const limit=Number(u.searchParams.get('limit'));
+    const offset=Number(u.searchParams.get('offset'));
+    if(!limit||limit>100)return json({},422);
+    const page=offset ? [b,c] : [a,...Array(limit-1).fill(pack([]))];
+    return json({success:true,data:page});
+  }});
+  const rows=await ready(api).getStreams('291','tv',1,2);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].url,dav(high));
+  assert.equal(api.calls.filter(c=>c.u.href===dav(high)).length,1);
+  assert.equal(api.calls.filter(c=>c.u.href===dav(low)).length,1);
+  assert.ok(api.calls.every(c=>!c.options.method||c.options.method==='GET'));
+});
+
+test('WebDAV flatten fallback only follows a missing folder to an unambiguous exact-size file', async () => {
+  const nested=video(5,'Season 01/'+e2.name);
+  const conflict=video(2,'Season (other)/'+e2.name,e2.size);
+  for (const [status,extra,total,ok] of [[404,[],e2.size,true],[404,[conflict],e2.size,false],
+    [401,[],e2.size,false],[429,[],e2.size,false],[404,[],e2.size+1,false]]){
+    const api=service({downloads:[pack([nested,...extra])],handler(u){
+      if(u.hostname!=='webdav.torbox.app')return;
+      if(u.href!==dav(e2))return new Response('',{status});
+      return new Response(mkv(),{status:206,headers:{'Content-Range':'bytes 0-65535/'+total}});
+    }});
+    const rows=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(rows.length,+ok);
+    if(ok)assert.equal(rows[0].url,dav(e2));
+    if(extra.length||status!==404)assert.ok(!api.calls.some(c=>c.u.href===dav(e2)));
+  }
+});
+
+test('authorization failure, throttling, invalid settings or a large broken reply never leak a credential or add a torrent', async () => {
+  for(const status of [401,403,429,500,200]){
+    const api=service({handler(u){
+      if(u.hostname==='api.torbox.app')return new Response(status===200?'{"success":true,"data":[':'bad token',{status});
+    }});
+    const rows=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(rows.length,0);
+    assert.ok(api.calls.every(({u,options})=>!u.href.includes(testKey)&&!options.body&&!options.method));
+    assert.ok(!api.calls.some(c=>c.u.hostname==='webdav.torbox.app'));
+    if(status!==200)assert.ok(api.calls.length<=3);
+  }
+  for (const key of ['_bad\nkey','abc\txyz','a'.repeat(513),'a?key','🗝️']){
+    const api=service();
+    assert.equal((await ready(api,{torboxApiKey:key}).getStreams('291','tv',1,2)).length,0);
+    assert.equal(api.calls.length,0);
+  }
+});
+
+test('an accented title and multi-language release names can reveal the verified 4K remaster of a movie', async () => {
+  const meta={id:91,title:'A Última Estação: Parte 2',original_title:'Last Station: Part 2',release_date:'1999-08-01',original_language:'en'};
+  const f1=video(7,'Last.Station.Part.2.1999.Eng.Fre.Ger.Ita.Por.2160p.BluRay.mkv');
+  const f2=video(8,'A.Última.Estação.Parte.2.1999.3840x1606.Remaster.mkv');
+  const f3=video(9,'Last.Station.Part.2.1999.Another.Movie.4K.mkv');
+  for (const item of [f1,f2,f3]){
+    const release=pack([item],{name:item.short_name});
+    const api=service({metadata:meta,downloads:[release],handler(u,opts,json){
+      if(!u.pathname.endsWith('/downloads/search'))return;
+      const words=u.searchParams.get('query').toLowerCase().split(' ');
+      return json({success:true,data:words.every(word=>item.name.toLowerCase().includes(word))?[release]:[]});
+    }});
+    const rows=await ready(api).getStreams('91','movie');
+    assert.equal(rows.length,item===f3?0:1,item.name);
+    if(rows.length)assert.equal(rows[0].quality,'4K');
+  }
+});
+
+test('episode-only basenames are valid inside an identified season pack and never borrow another title', async () => {
+  for(const [file,folder,allowed] of [
+    ['Porto Leste (2026)/Season 01/S01E02.mkv','Porto Leste (2026) S01',true],
+    ['Porto Leste (2026)/S01E02 1920x802 BluRay.mkv','Porto Leste (2026) S01',true],
+    ['Porto Leste (2026)/Outra Série S01E02.mkv','Porto Leste (2026) S01',false],
+    ['Porto Leste (2026)/Season 02/S01E02.mkv','Porto Leste (2026) S01',false],
+    ['Outra Série/S01E02.mkv','Porto Leste (2026) S01',false],
+    ['S01E02.mkv','Porto Leste (2026) S01',false],
+    ['Porto Leste (2026)/S01E01.mkv','Porto Leste (2026) S01',false],
+    ['Porto Leste (2026)/S01E02.mkv','Porto Leste 2021 S01',false],
+    ['Porto Leste (2026)/Season 01/S01E02 + 03.mkv','Porto Leste 2026 S01',false],
+    ['Porto Leste (2026)/Extras/S01E02.mkv','Porto Leste 2026 S01',false],
+  ]){
+    const api=service({downloads:[pack([video(2,file)],{name:folder})]});
+    assert.equal((await ready(api).getStreams('291','tv',1,2)).length,+allowed,file);
+  }
+});
+
+test('probe scheduling checks promising releases first without promoting a false 4K label', async () => {
+  const files=Array.from({length:15},(_,i)=>video(i,'Porto Leste S01E02 WEB-DL v'+i+'.mkv',100000000+i));
+  const best=video(55,'Porto Leste S01E02 Remastered 2160p.mkv');
+  const fake=video(56,'Porto Leste S01E02 DS4K DUAL.mkv',10000000000);
+  const media=Object.fromEntries(files.map(f=>[f.id,mkv({width:1280,height:534})]));
+  media[56]=mkv({width:1920,height:802});
+  const api=service({downloads:[pack([...files,fake,best])],media});
+  const rows=await ready(api).getStreams('291','tv',1,2);
+  assert.equal(rows[0].url,dav(best));
+  assert.ok(api.calls.filter(c=>c.u.hostname==='webdav.torbox.app').length<=3);
+});
+
+test('720p fallback beats an ineligible higher release and never elevates SD, garbage or an incomplete track table', async () => {
+  const files=[1,2,3,4,5].map(i=>video(i,'Porto Leste S01E02 v'+i+'.mkv'));
+  const incomplete=mkv();incomplete.fill(0,44);
+  const media={1:mkv({width:720,height:480}),2:mkv({audio:['pt-PT'],subs:[]}),3:Buffer.alloc(65536),
+    4:incomplete,5:mkv({width:1280,height:536,audio:['en']})};
+  const api=service({downloads:[pack(files)],media});
+  const rows=await ready(api).getStreams('291','tv',1,2);
+  assert.deepEqual(Array.from(rows,r=>[r.quality,r.url]),[['720p',dav(files[4])]]);
+  assert.deepEqual(Array.from(await ready(service({downloads:[pack(files.slice(0,4))],media})).getStreams('291','tv',1,2)),[]);
+});

@@ -6,7 +6,7 @@ function variableInt(bytes, offset, identifier) {
   const first = bytes[offset];
   if (!first) throw new Error('Invalid VINT');
   const width = Math.clz32(first) - 23;
-  if (offset + width > bytes.length || (identifier && width > 4)) throw new Error('Short VINT');
+  if (offset + width > bytes.length || (identifier && width > 4)) throw new RangeError('Short VINT');
   let value = identifier ? first : first & (255 >> width);
   for (let i = 1; i < width; i++) value = value * 256 + bytes[offset + i];
   return [value, offset + width];
@@ -18,7 +18,7 @@ function* elements(bytes) {
     const [id, sizePos] = variableInt(bytes, pos, true);
     const [size, start] = variableInt(bytes, sizePos, false);
     const end = start + size;
-    if (end > bytes.length && id !== 0x18538067) throw new Error('Incomplete element');
+    if (end > bytes.length && id !== 0x18538067) throw new RangeError('Incomplete element');
     yield [id, bytes.subarray(start, end)];
     pos = end;
   }
@@ -48,6 +48,8 @@ function matroska(bytes) {
         if (tag !== 0xae) continue;
         const fields = new Map(elements(entry));
         if (fields.has(0xb9) && !uint(fields.get(0xb9))) continue;
+        // Exclude commentary, audio description and text descriptions.
+        if ([0x55af, 0x55ac, 0x55ad].some(id => uint(fields.get(id)))) continue;
         const type = uint(fields.get(0x83));
         const codec = text(fields.get(0x86));
         if (type === 1 && codec.startsWith('V_') && fields.has(0xe0)) {

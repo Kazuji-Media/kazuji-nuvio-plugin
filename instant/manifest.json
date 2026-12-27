@@ -1,13 +1,13 @@
 {
   "name": "Kazuji Instant",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Kazuji Media",
   "description": "TorBox direto no Nuvio Mobile. Confere o arquivo e prioriza resolução e faixas brasileiras.",
   "scrapers": [
     {
       "id": "kazuji-instant",
       "name": "Kazuji Instant",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "filename": "provider.js",
       "supportedTypes": [
         "movie",

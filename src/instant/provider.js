@@ -23,7 +23,7 @@ const languageCodes = {
   ind:'id', hun:'hu', ukr:'uk', yue:'yue', ron:'ro', rum:'ro', ell:'el', gre:'el',
 };
 
-function classifyTracks(tracks, originalCode) {
+function classifyTracks(tracks, originalCode, countries) {
   let dub = false, original = false, subtitles = false;
   for (const track of tracks) {
     if (track.kind === 'video') continue;
@@ -33,12 +33,14 @@ function classifyTracks(tracks, originalCode) {
     const code = tag.split('-')[0];
     const lang = languageCodes[code] || code;
     const brazilianName = /\b(pt br|ptbr|portugues(?:e)? (?:brasil|brazil|brasileiro)|brazilian portuguese)\b/.test(name);
-    const regionalConflict = /\b(portugal|pt pt|europeu|european)\b/.test(name);
+    const regionalConflict = /\b(portugal|pt pt|ptpt|europeu|european|english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name);
     const br = !regionalConflict && (/^(?:pt|por)-br$/.test(tag) ||
       (brazilianName && /^(?:pt|por|und)?$/.test(tag)));
     if (track.kind === 'audio') {
       dub ||= br;
-      original ||= !!originalCode && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
+      const originalRegion = originalCode !== 'pt' ||
+        (tag === 'pt-pt' && countries.includes('PT') && !countries.includes('BR'));
+      original ||= !br && originalRegion && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
     } else if (br && !track.forced &&
         !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
       subtitles = true;
@@ -49,12 +51,15 @@ function classifyTracks(tracks, originalCode) {
 
 function streamFor(work, media) {
   if (!media) return null;
-  const video = media.tracks.find(t => t.kind === 'video');
-  if (!video || !video.width || !video.height) return null;
+  const videos = media.tracks.filter(t => t.kind === 'video');
+  if (videos.length !== 1) return null;
+  const [video] = videos;
+  const {width, height} = video;
+  if (!width || !height || width > 16384 || height > 8640 || width > 5 * height || height > 5 * width) return null;
   const quality = video.width >= 3840 || video.height >= 2160 ? '4K' :
     video.width >= 1920 || video.height >= 1080 ? '1080p' :
     video.width >= 1280 || video.height >= 720 ? '720p' : '';
-  const languagesFound = classifyTracks(media.tracks, work.original);
+  const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
   const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '');
@@ -86,8 +91,18 @@ function choose(results) {
   return rows;
 }
 
+// This is a network scheduling hint only. A verified 4K release with all
+// three tracks can stop further probes. Rank is always computed from bytes.
+function probePriority({file}) {
+  const name = normalized(file.short_name || file.name);
+  if (/\b(?:2160p?|4k|uhd|3840x\d+)\b/.test(name)) return 2;
+  if (/\b(?:720p?|480p?|576p?)\b/.test(name)) return 0;
+  return 1;
+}
+
 async function verifyCandidates(key, work, entries) {
   const results = [];
+  entries.sort((a, b) => probePriority(b) - probePriority(a) || b.file.size - a.file.size);
   // Each QuickJS response holds a binary body and a Base64 copy. Bound simultaneous probes.
   for (let i = 0; i < entries.length; i += 3) {
     const batch = await Promise.all(entries.slice(i, i + 3).map(async entry => {
@@ -103,7 +118,7 @@ async function verifyCandidates(key, work, entries) {
 async function getStreams(id, mediaType, season, episode) {
   const key = String(globalThis.SCRAPER_SETTINGS?.torboxApiKey || '').trim();
   const request = requestIdentity(id, mediaType, season, episode);
-  if (!request || !key || key.length > 512 || /[\x00-\x20\x7f]/.test(key)) return [];
+  if (!request || !/^[A-Za-z0-9._~+=/-]{12,512}$/.test(key)) return [];
   try {
     const work = await metadata(request);
     if (!work) return [];

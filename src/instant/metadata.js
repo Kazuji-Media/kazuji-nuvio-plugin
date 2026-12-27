@@ -72,13 +72,31 @@ async function metadata(request) {
       name.length >= 5 && !/^(?:episode|chapter|part) [0-9]+$/.test(name) &&
       (suffix === name || suffix.startsWith(name + ' '));
   }
-  return {...request, tmdb, titles, year, imdb, original: row.original_language, confirmSeries};
+  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries};
+}
+
+const releaseInfo = /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+
+function packMatches(work, file, expected, parent) {
+  const folders = file.name.split('/').slice(0, -1).map(normalized);
+  const matches = text => {
+    if (text === expected) return true;
+    if (!text.startsWith(expected + ' ')) return false;
+    const suffix = text.slice(expected.length + 1);
+    const marker = /^(?:s|season |temporada )(\d+)(?:e\d+)?\b/.exec(suffix);
+    return marker ? Number(marker[1]) === work.season : releaseInfo.test(suffix);
+  };
+  if (!folders.length || !matches(folders[0]) || !matches(parent)) return false;
+  return folders.slice(1).every(folder => {
+    const m = /^(?:s|season |temporada )(\d+)$/.exec(folder);
+    return m && Number(m[1]) === work.season;
+  });
 }
 
 async function eligibleFile(work, download, file) {
   const name = String(file.short_name || file.name || '').split(/[\\/]/).pop();
-  if (!/\.mkv$/i.test(name) || /\b(?:sample|trailer|extras?|teaser|featurette)\b/.test(normalized(name))) return false;
-  const episode = /(?:^|[^a-z0-9])(?:s(\d+)e(\d+)|(\d+)x(\d+)|(\d+)(?:st|nd|rd|th)[ ._-]+season[ ._-]+(\d+))(?![a-z0-9])/i.exec(name);
+  if (!/\.(?:mkv|mp4|m4v)$/i.test(name) || /\b(?:sample|trailer|extras?|teaser|featurette)\b/.test(normalized(name))) return false;
+  const episode = /(?:^|[^a-z0-9])(?:s(\d+)e(\d+)|(\d{1,2})x(\d{1,3})|(\d+)(?:st|nd|rd|th)[ ._-]+season[ ._-]+(\d+))(?![a-z0-9])/i.exec(name);
   if (work.series) {
     if (!episode || Number(episode[1] || episode[3] || episode[5]) !== work.season ||
         Number(episode[2] || episode[4] || episode[6]) !== work.episode) return false;
@@ -95,11 +113,13 @@ async function eligibleFile(work, download, file) {
     const title = normalized(value);
     const expected = title + ' ' + work.year;
     const withYear = text => text === expected || text.startsWith(expected + ' ');
+    if (parent.startsWith(title + ' ') && /^(?:18|19|20)\d{2}\b/.test(parent.slice(title.length + 1)) &&
+        !withYear(parent)) return false;
     if (base === expected) return true;
-    if (withYear(base) && /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k)\b/.test(base.slice(expected.length+1))) return true;
+    if (withYear(base) && releaseInfo.test(base.slice(expected.length + 1))) return true;
+    if (work.series && !base && packMatches(work, file, expected, parent)) return true;
     if (!work.series || base !== title) continue;
     if (withYear(parent)) return true;
-    if (parent.startsWith(title + ' ') && /^(?:18|19|20)\d{2}\b/.test(parent.slice(title.length + 1))) return false;
     return work.confirmSeries(title, normalized(name.slice(episode.index + episode[0].length)));
   }
   return false;

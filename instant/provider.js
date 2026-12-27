@@ -73,13 +73,31 @@ async function metadata(request) {
       name.length >= 5 && !/^(?:episode|chapter|part) [0-9]+$/.test(name) &&
       (suffix === name || suffix.startsWith(name + ' '));
   }
-  return {...request, tmdb, titles, year, imdb, original: row.original_language, confirmSeries};
+  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries};
+}
+
+const releaseInfo = /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+
+function packMatches(work, file, expected, parent) {
+  const folders = file.name.split('/').slice(0, -1).map(normalized);
+  const matches = text => {
+    if (text === expected) return true;
+    if (!text.startsWith(expected + ' ')) return false;
+    const suffix = text.slice(expected.length + 1);
+    const marker = /^(?:s|season |temporada )(\d+)(?:e\d+)?\b/.exec(suffix);
+    return marker ? Number(marker[1]) === work.season : releaseInfo.test(suffix);
+  };
+  if (!folders.length || !matches(folders[0]) || !matches(parent)) return false;
+  return folders.slice(1).every(folder => {
+    const m = /^(?:s|season |temporada )(\d+)$/.exec(folder);
+    return m && Number(m[1]) === work.season;
+  });
 }
 
 async function eligibleFile(work, download, file) {
   const name = String(file.short_name || file.name || '').split(/[\\/]/).pop();
-  if (!/\.mkv$/i.test(name) || /\b(?:sample|trailer|extras?|teaser|featurette)\b/.test(normalized(name))) return false;
-  const episode = /(?:^|[^a-z0-9])(?:s(\d+)e(\d+)|(\d+)x(\d+)|(\d+)(?:st|nd|rd|th)[ ._-]+season[ ._-]+(\d+))(?![a-z0-9])/i.exec(name);
+  if (!/\.(?:mkv|mp4|m4v)$/i.test(name) || /\b(?:sample|trailer|extras?|teaser|featurette)\b/.test(normalized(name))) return false;
+  const episode = /(?:^|[^a-z0-9])(?:s(\d+)e(\d+)|(\d{1,2})x(\d{1,3})|(\d+)(?:st|nd|rd|th)[ ._-]+season[ ._-]+(\d+))(?![a-z0-9])/i.exec(name);
   if (work.series) {
     if (!episode || Number(episode[1] || episode[3] || episode[5]) !== work.season ||
         Number(episode[2] || episode[4] || episode[6]) !== work.episode) return false;
@@ -96,11 +114,13 @@ async function eligibleFile(work, download, file) {
     const title = normalized(value);
     const expected = title + ' ' + work.year;
     const withYear = text => text === expected || text.startsWith(expected + ' ');
+    if (parent.startsWith(title + ' ') && /^(?:18|19|20)\d{2}\b/.test(parent.slice(title.length + 1)) &&
+        !withYear(parent)) return false;
     if (base === expected) return true;
-    if (withYear(base) && /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k)\b/.test(base.slice(expected.length+1))) return true;
+    if (withYear(base) && releaseInfo.test(base.slice(expected.length + 1))) return true;
+    if (work.series && !base && packMatches(work, file, expected, parent)) return true;
     if (!work.series || base !== title) continue;
     if (withYear(parent)) return true;
-    if (parent.startsWith(title + ' ') && /^(?:18|19|20)\d{2}\b/.test(parent.slice(title.length + 1))) return false;
     return work.confirmSeries(title, normalized(name.slice(episode.index + episode[0].length)));
   }
   return false;
@@ -114,7 +134,7 @@ function variableInt(bytes, offset, identifier) {
   const first = bytes[offset];
   if (!first) throw new Error('Invalid VINT');
   const width = Math.clz32(first) - 23;
-  if (offset + width > bytes.length || (identifier && width > 4)) throw new Error('Short VINT');
+  if (offset + width > bytes.length || (identifier && width > 4)) throw new RangeError('Short VINT');
   let value = identifier ? first : first & (255 >> width);
   for (let i = 1; i < width; i++) value = value * 256 + bytes[offset + i];
   return [value, offset + width];
@@ -126,7 +146,7 @@ function* elements(bytes) {
     const [id, sizePos] = variableInt(bytes, pos, true);
     const [size, start] = variableInt(bytes, sizePos, false);
     const end = start + size;
-    if (end > bytes.length && id !== 0x18538067) throw new Error('Incomplete element');
+    if (end > bytes.length && id !== 0x18538067) throw new RangeError('Incomplete element');
     yield [id, bytes.subarray(start, end)];
     pos = end;
   }
@@ -156,6 +176,8 @@ function matroska(bytes) {
         if (tag !== 0xae) continue;
         const fields = new Map(elements(entry));
         if (fields.has(0xb9) && !uint(fields.get(0xb9))) continue;
+        // Exclude commentary, audio description and text descriptions.
+        if ([0x55af, 0x55ac, 0x55ad].some(id => uint(fields.get(id)))) continue;
         const type = uint(fields.get(0x83));
         const codec = text(fields.get(0x86));
         if (type === 1 && codec.startsWith('V_') && fields.has(0xe0)) {
@@ -177,39 +199,160 @@ function matroska(bytes) {
 
 'use strict';
 
-async function torbox(key, route) {
-  const response = await fetch('https://api.torbox.app/v1/api/' + route, {
-    headers: {Authorization: 'Bearer ' + key}, redirect: 'manual',
-  });
-  if (response.status !== 200) return null;
-  const body = await response.json();
-  return body?.success === true ? body.data : null;
+// ISO BMFF. Follow declared box offsets, including 64-bit mdat sizes.
+// Never search video payloads for the four characters "moov".
+function mp4Box(bytes, start, limit) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  let size = view.getUint32(start);
+  const type = String.fromCharCode(...bytes.subarray(start + 4, start + 8));
+  let header = 8;
+  if (size === 1) {
+    size = view.getUint32(start + 8) * 4294967296 + view.getUint32(start + 12);
+    header = 16;
+  } else if (!size) size = limit - start;
+  const end = start + size;
+  if (type.length !== 4 || size < header || !Number.isSafeInteger(end) || end > limit) {
+    throw new Error('Invalid MP4 box');
+  }
+  return {type, content: start + header, end};
+}
+
+function* mp4Children(bytes, start = 0) {
+  while (start < bytes.length) {
+    const {type, content, end} = mp4Box(bytes, start, bytes.length);
+    yield [type, bytes.subarray(content, end)];
+    start = end;
+  }
+}
+
+function mp4Track(bytes) {
+  const text = data => data && data.length <= 1024 ?
+    new TextDecoder('utf-8').decode(data).replace(/\0+$/, '').trim() : '';
+  const fields = new Map(mp4Children(bytes));
+  const media = new Map(mp4Children(fields.get('mdia')));
+  const info = new Map(mp4Children(media.get('minf')));
+  const table = new Map(mp4Children(info.get('stbl')));
+  const description = table.get('stsd');
+  const handler = media.get('hdlr');
+  const kind = text(handler.subarray(8, 12));
+  if (!description || uint(description.subarray(4, 8)) !== 1) return null;
+  const entries = [...mp4Children(description, 8)];
+  if (entries.length !== 1) return null;
+  const [[codec, sample]] = entries;
+  if (kind === 'vide') {
+    if (!/^(avc1|avc3|hvc1|hev1|dvhe|dvh1|av01|vp09|mp4v)$/.test(codec) || sample.length < 78) return null;
+    return {kind:'video', width:uint(sample.subarray(24,26)), height:uint(sample.subarray(26,28))};
+  }
+  const audio = kind === 'soun' && /^(mp4a|ac-3|ec-3|alac|Opus|fLaC|ac-4)$/.test(codec) && sample.length >= 28;
+  const sub = /^(sbtl|subt|text)$/.test(kind) && /^(tx3g|wvtt|stpp)$/.test(codec) && sample.length >= 12;
+  if (!audio && !sub) return null;
+  const header = media.get('mdhd');
+  const pos = header[0] === 1 ? 32 : 20;
+  if (header[0] > 1 || header.length < pos + 4) return null;
+  const lang = uint(header.subarray(pos, pos + 2));
+  const packed = String.fromCharCode(...[10, 5, 0].map(shift => 96 + ((lang >> shift) & 31)));
+  const language = media.has('elng') ? text(media.get('elng').subarray(4)) : packed;
+  const user = fields.has('udta') ? new Map(mp4Children(fields.get('udta'))) : new Map();
+  const name = [text(handler.subarray(24)), text(user.get('name'))].join(' ');
+  const forced = codec === 'tx3g' && !!(sample[8] & 0xc0);
+  return {kind: audio ? 'audio' : 'sub', language, name, forced};
+}
+
+async function mp4Tracks(head, size, read) {
+  let start = 0;
+  let bytes = head;
+  let extra = false;
+  let offset = 0;
+  while (start < size) {
+    if (start - offset + 16 > bytes.length) {
+      if (extra || start + 8 > size) return [];
+      bytes = await read(start, Math.min(size, start + maxRead - head.length) - 1);
+      if (!bytes) return [];
+      offset = start;
+      extra = true;
+    }
+    const box = mp4Box(bytes, start - offset, size - offset);
+    if (start === 0 && box.type !== 'ftyp') return [];
+    if (box.type === 'moov') {
+      if (box.end > bytes.length) {
+        if (extra || box.end > maxRead) return [];
+        const part = await read(head.length, box.end - 1);
+        if (!part) return [];
+        bytes = new Uint8Array(box.end);
+        bytes.set(head);
+        bytes.set(part, head.length);
+      }
+      const tracks = [];
+      for (const [type, track] of mp4Children(bytes.subarray(box.content, box.end))) {
+        if (type === 'trak') tracks.push(mp4Track(track));
+      }
+      return tracks.filter(Boolean);
+    }
+    start = offset + box.end;
+  }
+  return [];
+}
+
+'use strict';
+
+async function searchDownloads(key, query) {
+  const url = 'https://api.torbox.app/v1/api/downloads/search?files=true&cached=true&query=' + encodeURIComponent(query);
+  const results = [];
+  let limit = 64;
+  // Large season packs can hit the Mobile runtime's response cap. Retry
+  // smaller pages only for truncated JSON, never on auth or rate-limit errors.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const response = await fetch(url + '&limit=' + limit + '&offset=' + results.length, {
+      headers: {Authorization: 'Bearer ' + key}, redirect: 'manual',
+    });
+    if (response.status !== 200) break;
+    let body;
+    try {
+      body = await response.json();
+    } catch (_) {
+      if (limit <= 4) break;
+      limit /= 4;
+      continue;
+    }
+    if (body?.success !== true || !Array.isArray(body.data) || body.data.length > limit) break;
+    results.push(...body.data);
+    if (body.data.length < limit) break;
+  }
+  return results;
 }
 
 async function library(key, work) {
-  const words = [...new Set(work.titles.map(t => normalized(t).split(' ').slice(0, 10).join(' ').slice(0, 200)))];
-  // Prefer both the localized and original titles. Include Latin aliases for non-Latin scripts.
-  const queries = [...new Set([...words.slice(0, 2), ...words.filter(t => /^[a-z0-9 ]+$/.test(t))])].slice(0, 4);
-  const pages = await Promise.all(queries.map(async query => {
-    try {
-      const data = await torbox(key, 'downloads/search?files=true&cached=true&query=' + encodeURIComponent(query));
-      return Array.isArray(data) ? data : [];
-    } catch (_) { return []; }
-  }));
+  const queryFor = title => title.split(' ').slice(0, 10).join(' ').slice(0, 200).trim();
+  const words = [...new Set(work.titles.map(t => queryFor(normalized(t))))];
+  // TorBox matches literal substrings. Keep accents as well as ASCII release names.
+  const localized = queryFor(work.titles[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
+  const aliases = words.filter(t => /^[a-z0-9 ]+$/.test(t));
+  const queries = [...new Set([localized, ...words.slice(0, 2), ...aliases])].slice(0, 5);
+  const pages = await Promise.all(queries.map(query => searchDownloads(key, query).catch(() => [])));
   const candidates = [];
   const seen = new Set();
+  const paths = new Set();
+  const basenameCounts = new Map();
   for (const download of pages.flat()) {
-    if (download.download_type !== 'torrent' || !Number.isSafeInteger(download.id) ||
+    if (!['torrent', 'usenet', 'webdl'].includes(download?.download_type) ||
+        !Number.isSafeInteger(download.id) || download.id < 0 || download.infected || download.zipped ||
         download.download_finished === false || download.download_present === false ||
         download.cached === false || !Array.isArray(download.files)) continue;
     for (const file of download.files) {
-      if (!Number.isSafeInteger(file.id) || file.id < 0 || !Number.isSafeInteger(file.size) ||
-          file.size < 65536 || file.infected || file.zipped || !await eligibleFile(work, download, file)) continue;
-      const identity = download.id + ':' + file.id;
+      if (!Number.isSafeInteger(file?.id) || file.id < 0 || typeof file.name !== 'string' ||
+          !Number.isSafeInteger(file.size) || file.size < firstRead || file.infected || file.zipped) continue;
+      const identity = download.download_type + ':' + download.id + ':' + file.id;
       if (seen.has(identity)) continue;
       seen.add(identity);
-      candidates.push({id: download.id, file});
+      if (paths.has(file.name)) continue;
+      paths.add(file.name);
+      const basename = file.name.split('/').pop();
+      basenameCounts.set(basename, (basenameCounts.get(basename) || 0) + 1);
+      if (await eligibleFile(work, download, file)) candidates.push({file, basename});
     }
+  }
+  for (const entry of candidates) {
+    entry.canFlatten = entry.file.name !== entry.basename && basenameCounts.get(entry.basename) === 1;
   }
   return candidates;
 }
@@ -224,18 +367,56 @@ function webdavUrl(file, key) {
   return 'https://webdav.torbox.app/' + parts.map(encodeURIComponent).join('/');
 }
 
+const firstRead = 65536;
+const maxRead = 262144;
+
+const missingPath = Symbol('missing');
+
+async function readRange(url, headers, size, first, last) {
+  if (first < 0 || last >= size || last < first || last - first >= maxRead) return null;
+  const response = await fetch(url, {
+    redirect: 'manual', headers: {...headers, Range: 'bytes=' + first + '-' + last, 'Accept-Encoding': 'identity'},
+  });
+  if (first === 0 && response.status === 404) return missingPath;
+  const range = response.headers.get('content-range') || '';
+  if (response.status !== 206 || range.toLowerCase() !== 'bytes ' + first + '-' + last + '/' + size) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return bytes.length === last - first + 1 ? bytes : null;
+}
+
+async function readMatroska(head, size, read) {
+  let tracks;
+  try {
+    tracks = matroska(head);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+  if (tracks?.length || size <= firstRead) return tracks;
+  const end = Math.min(maxRead, size);
+  const next = await read(firstRead, end - 1);
+  if (!next) return [];
+  const prefix = new Uint8Array(end);
+  prefix.set(head);
+  prefix.set(next, firstRead);
+  return matroska(prefix);
+}
+
 async function probe(key, candidate) {
   const {file} = candidate;
-  const url = webdavUrl(file, key);
+  let url = webdavUrl(file, key);
   if (!url) return null;
   const headers = {Authorization: 'Basic ' + btoa('torbox:' + key)};
-  const response = await fetch(url, {
-    redirect: 'manual', headers: {...headers, Range: 'bytes=0-65535', 'Accept-Encoding': 'identity'},
-  });
-  if (response.status !== 206 || response.headers.get('content-range') !== 'bytes 0-65535/' + file.size) return null;
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length !== 65536) return null;
-  return {url, headers, size: file.size, tracks: matroska(bytes)};
+  const read = (first, last) => readRange(url, headers, file.size, first, last);
+  let head = await read(0, firstRead - 1);
+  if (head === missingPath && candidate.canFlatten) {
+    url = webdavUrl({...file, name: candidate.basename}, key);
+    if (!url) return null;
+    head = await read(0, firstRead - 1);
+  }
+  if (!head || head === missingPath) return null;
+  const tracks = uint(head.subarray(0, 4)) === 0x1a45dfa3
+    ? await readMatroska(head, file.size, read) : await mp4Tracks(head, file.size, read);
+  return tracks?.length ? {url, headers, size: file.size, tracks} : null;
 }
 
 'use strict';
@@ -263,7 +444,7 @@ const languageCodes = {
   ind:'id', hun:'hu', ukr:'uk', yue:'yue', ron:'ro', rum:'ro', ell:'el', gre:'el',
 };
 
-function classifyTracks(tracks, originalCode) {
+function classifyTracks(tracks, originalCode, countries) {
   let dub = false, original = false, subtitles = false;
   for (const track of tracks) {
     if (track.kind === 'video') continue;
@@ -273,12 +454,14 @@ function classifyTracks(tracks, originalCode) {
     const code = tag.split('-')[0];
     const lang = languageCodes[code] || code;
     const brazilianName = /\b(pt br|ptbr|portugues(?:e)? (?:brasil|brazil|brasileiro)|brazilian portuguese)\b/.test(name);
-    const regionalConflict = /\b(portugal|pt pt|europeu|european)\b/.test(name);
+    const regionalConflict = /\b(portugal|pt pt|ptpt|europeu|european|english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name);
     const br = !regionalConflict && (/^(?:pt|por)-br$/.test(tag) ||
       (brazilianName && /^(?:pt|por|und)?$/.test(tag)));
     if (track.kind === 'audio') {
       dub ||= br;
-      original ||= !!originalCode && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
+      const originalRegion = originalCode !== 'pt' ||
+        (tag === 'pt-pt' && countries.includes('PT') && !countries.includes('BR'));
+      original ||= !br && originalRegion && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
     } else if (br && !track.forced &&
         !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
       subtitles = true;
@@ -289,12 +472,15 @@ function classifyTracks(tracks, originalCode) {
 
 function streamFor(work, media) {
   if (!media) return null;
-  const video = media.tracks.find(t => t.kind === 'video');
-  if (!video || !video.width || !video.height) return null;
+  const videos = media.tracks.filter(t => t.kind === 'video');
+  if (videos.length !== 1) return null;
+  const [video] = videos;
+  const {width, height} = video;
+  if (!width || !height || width > 16384 || height > 8640 || width > 5 * height || height > 5 * width) return null;
   const quality = video.width >= 3840 || video.height >= 2160 ? '4K' :
     video.width >= 1920 || video.height >= 1080 ? '1080p' :
     video.width >= 1280 || video.height >= 720 ? '720p' : '';
-  const languagesFound = classifyTracks(media.tracks, work.original);
+  const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
   const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '');
@@ -326,8 +512,18 @@ function choose(results) {
   return rows;
 }
 
+// This is a network scheduling hint only. A verified 4K release with all
+// three tracks can stop further probes. Rank is always computed from bytes.
+function probePriority({file}) {
+  const name = normalized(file.short_name || file.name);
+  if (/\b(?:2160p?|4k|uhd|3840x\d+)\b/.test(name)) return 2;
+  if (/\b(?:720p?|480p?|576p?)\b/.test(name)) return 0;
+  return 1;
+}
+
 async function verifyCandidates(key, work, entries) {
   const results = [];
+  entries.sort((a, b) => probePriority(b) - probePriority(a) || b.file.size - a.file.size);
   // Each QuickJS response holds a binary body and a Base64 copy. Bound simultaneous probes.
   for (let i = 0; i < entries.length; i += 3) {
     const batch = await Promise.all(entries.slice(i, i + 3).map(async entry => {
@@ -343,7 +539,7 @@ async function verifyCandidates(key, work, entries) {
 async function getStreams(id, mediaType, season, episode) {
   const key = String(globalThis.SCRAPER_SETTINGS?.torboxApiKey || '').trim();
   const request = requestIdentity(id, mediaType, season, episode);
-  if (!request || !key || key.length > 512 || /[\x00-\x20\x7f]/.test(key)) return [];
+  if (!request || !/^[A-Za-z0-9._~+=/-]{12,512}$/.test(key)) return [];
   try {
     const work = await metadata(request);
     if (!work) return [];
