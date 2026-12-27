@@ -7,7 +7,7 @@ O Instant procura filmes e episódios prontos na sua biblioteca do TorBox. Ele r
 1. No perfil desejado, tenha uma fonte de metadados para encontrar os títulos. O teste no Android usou Cinemeta.
 2. Em **Perfil → Conteúdo & Descoberta → Plugins**, ative os plugins e instale a URL HTTPS do [manifesto do Instant](../instant/manifest.json). No GitHub, abra o arquivo e copie a URL do botão **Raw** na revisão desejada.
 3. Abra **Provider settings** do Kazuji Instant, preencha a chave do TorBox e toque em **Save**. A chave nativa do Nuvio não é importada automaticamente. A configuração é local e depende do perfil e da URL do repositório.
-4. Em **Reprodução → Áudio**, prefira **Português (Brasil)** e depois **Idioma original**. Em **Legendas**, selecione **Português (Brasil)**. A escolha da faixa durante a reprodução cabe ao Nuvio.
+4. Em **Reprodução → Áudio**, prefira **Português (Brasil)** e depois **Idioma original**. Em **Legendas**, selecione **Português (Brasil)** e desative **Utilizar legendas forçadas** para dar preferência à legenda completa também com áudio brasileiro. A escolha da faixa durante a reprodução cabe ao Nuvio.
 5. Em **Reprodução → Seleção de streams**, use os ajustes abaixo se quiser iniciar o resultado principal automaticamente.
 
 | Ajuste | Valor testado |
