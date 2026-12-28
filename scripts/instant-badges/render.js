@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {Resvg} = require('@resvg/resvg-js');
+const catalog = require('../../badges.json');
 const glyphs = require('../../src/fusion-glyphs.json');
 const regions = require('./regions.json');
 const target = path.resolve(__dirname, '../../instant/badges.json');
@@ -104,9 +105,10 @@ function trackRule(type, region) {
 }
 // The player keeps only the leading badges that fit in one row.
 for (const region of Object.keys(locations)) trackRule('original',region);
-for (const [label,pattern] of [['4K','4[kK]|2160[pP]?|UHD'],['2K','2[kK]|1440[pP]?'],['1080p','1080[pP]?'],['720p','720[pP]?']]) {
-  add('resolution',label,label,'\\b(?:' + pattern + ')\\b',textImage(label.toUpperCase()));
+for (const [label,pattern] of [['4K','4k|2160[pi]?|uhd'],['2K','2k|1440p?'],['1080p','1080[pi]?'],['720p','720[pi]?']]) {
+  add('resolution',label,label,'(?i)\\b(?:' + pattern + ')\\b',textImage(label.toUpperCase()));
 }
+includeBadge('480p');
 add('availability','ready','Em cache','(?:^|\\s)(?:Kazuji Instant|Reserva dublada)\\s.*(?:🎬|🔊)',
   cacheIcon('#97FACB','#2BBD83','#42E89C'),'#FF112F25','#FF28634B');
 add('availability','pending','Carregando','(?:⏳|⌛)\\s*(?:Aguardando|Pendente|Carregando)\\b',
@@ -117,6 +119,52 @@ for (const role of ['combined','audio','sub']) {
   trackRule(role,'BR');
   for (const region of Object.keys(locations)) if (region !== 'BR') trackRule(role,region);
 }
+
+// Mobile activates a single Fusion pack. Keep the catalog artwork and colours
+// inline so the player can use it alongside the Instant track badges.
+function includeBadge(id, {groupId, pattern} = {}) {
+  const badge = catalog.filters.find(f => f.id === id);
+  const group = groupId || badge.groupId;
+  if (!groups.some(g => g.id === group)) {
+    const source = catalog.groups.find(g => g.id === group);
+    if (!source) throw new Error('Grupo Fusion desconhecido: ' + group);
+    groups.push({...source, isExpanded:false});
+  }
+  const image = fs.readFileSync(path.join(__dirname, '../../assets/fusion', id + '-v3.png'));
+  filters.push({...badge, groupId:group, pattern:pattern || badge.pattern,
+    imageURL:'data:image/png;base64,' + image.toString('base64')});
+}
+// DV is also the ISO language code for Dhivehi. The player flattens line breaks.
+includeBadge('a-dv', {
+  pattern:'(?i)^(?!.*(?:🎬|🔊|💬)\\s+dv\\b).*\\b(?:dv|uhdrdv|fhdrdv|dovi|dolby[\\s._-]?vision)\\b',
+});
+for (const id of ['v-hdr10p','v-hdr10']) includeBadge(id, {groupId:'hdr'});
+includeBadge('v-hdr', {
+  groupId:'hdr', pattern:'(?i)^(?!.*\\b(?:dv|dovi|dolby[\\s._-]?vision|hlg)\\b)(?!.*hdr[\\s._-]?10).*\\bhdr\\b',
+});
+for (const id of ['hlg','sdr']) includeBadge(id);
+// In an Instant episode title, the text after T1E2 is the episode name.
+const movie = '(?i)^(?!.*(?:Kazuji Instant|Reserva dublada) · T\\d+E\\d+\\b).*\\b';
+includeBadge('director-s-cut', {
+  pattern:movie + "(?:director(?:['’ ._-]?s)?[ ._-]?cut|vers[aã]o[ ._-]+do[ ._-]+diretor)\\b",
+});
+includeBadge('extended', {pattern:movie + '(?:extended|vers[aã]o[ ._-]+estendida)\\b'});
+includeBadge('v-imax', {pattern:movie + 'imax\\b'});
+includeBadge('a-at');
+// The player skips metadata groups already filled by the decoder. Keep audio
+// formats in the catalog's "ga" group, separate from the "audio" track icon.
+for (const id of ['a-th','a-dp','a-dd','a-dtsx','a-dtsma','a-dtshd']) includeBadge(id);
+includeBadge('a-dts', {pattern:'(?i)^(?!.*\\bdts[-_.: ]?(?:hd|ma|xll|x)\\b).*\\bdts\\b'});
+for (const id of ['aac','flac','pcm','mp3']) {
+  includeBadge(id, {groupId:'ga'});
+}
+for (const id of ['ch-71','ch-51','6-1','2-0','1-0']) {
+  const {pattern} = catalog.filters.find(f => f.id === id);
+  includeBadge(id, {groupId:'channels', pattern:pattern + '(?!\\s*[kmgt]i?b\\b)'});
+}
+for (const id of ['q-r','q-b','web-dl','webrip','hdcam','dvdrip']) includeBadge(id, {groupId:'source'});
+for (const id of ['hevc','avc','av1','vp9','10bit','12bit']) includeBadge(id);
+for (const id of ['proper','repack']) includeBadge(id);
 
 const output = JSON.stringify({filters,groups},null,2) + '\n';
 if (process.argv.includes('--check')) {

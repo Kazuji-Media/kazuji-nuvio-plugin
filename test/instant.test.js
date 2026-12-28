@@ -262,13 +262,21 @@ test('Play keeps one verified original region, including original subtitles when
   }
 });
 
+// Nuvio compiles Kotlin regexes with leading flags and flattens each candidate's whitespace.
+const instantFilters = require('../instant/badges.json').filters.filter(f => f.isEnabled).map(f => {
+  const flags = /^\(\?(is?)\)/.exec(f.pattern);
+  return {...f, regex:new RegExp(f.pattern.slice(flags?.[0].length || 0), (flags?.[1] || '') + 'u')};
+});
+function match(text) {
+  const candidate = text.replace(/\s+/g,' ');
+  return instantFilters.filter(f => f.regex.test(candidate));
+}
+
 test('Fusion starts with the original and renders one combined badge for the selected audio and full captions', async () => {
-  const {filters}=JSON.parse(fs.readFileSync(path.join(directory,'badges.json'),'utf8'));
   const api=service({metadata:{...show,original_language:'ja'},media:{5:mkv({
     audio:['pt-BR','ja-JP','es-MX'],subs:['pt-BR','en','pt-PT',['ja-JP','Forced']],
   })}});
   const [stream]=await ready(api,{showAllLanguages:true}).getStreams('291','tv',1,2);
-  const match=text=>filters.filter(f=>f.isEnabled && new RegExp(f.pattern,'u').test(text.replace(/\s+/g,' ')));
   const hit=match(stream.name+' '+stream.quality+' '+stream.language);
   assert.deepEqual(hit.map(f=>f.id),['original-JP','4K','ready','combined-BR']);
   for(const badge of hit)assert.match(badge.imageURL,/^data:image\/png;base64,iVBOR/);
@@ -281,6 +289,62 @@ test('Fusion starts with the original and renders one combined badge for the sel
   assert.deepEqual(match('DS4K 1080p DUAL por').map(f=>f.id),['1080p']);
   assert.deepEqual(match('1440p 2K').map(f=>f.id),['2K']);
   assert.deepEqual(match('PT-BR e JA-JP').map(f=>f.id),[]);
+});
+
+test('Fusion recognizes the Instant movie edition in Portuguese and the original release spelling', async () => {
+  const film={id:100,title:'Extended',original_language:'en',release_date:'1991-09-10'};
+  for (const [suffix,edition] of [
+    ["Director's.Cut.2160p",'director-s-cut'],['EXTENDED.2160p','extended'],
+    ['2160p.IMAX','v-imax'],['2160p',''],
+  ]) {
+    const item=video(7,'Extended.1991.'+suffix+'.mkv');
+    const api=service({metadata:film,downloads:[pack([item],{name:'Extended 1991'})]});
+    const [row]=await ready(api).getStreams(100,'movie');
+    const ids=match(row.name+' '+row.quality).map(f=>f.id);
+    assert.deepEqual(ids,['original-world','4K','ready','combined-BR',...(edition ? [edition] : [])],suffix);
+    if(edition) assert.ok(match(suffix).some(f=>f.id===edition),suffix);
+  }
+});
+
+test('Fusion recognizes Nuvio decoder tokens without stacking fallback formats', () => {
+  for (const [text,expected] of [
+    ['2160p 4K UHD HEVC H.265 H265 x265 DV DoVi Dolby Vision HDR HDR10 10bit HDR10+',
+      ['4K','a-dv','v-hdr10p','hevc','10bit']],
+    ['1080p FHD AVC H.264 H264 x264 HDR HDR10',['1080p','v-hdr10','avc']],
+    ['1440p 2K AV1 HDR HLG 10bit',['2K','hlg','av1','10bit']],
+    ['720p SDR VP9',['720p','sdr','vp9']],
+    ['HDR',['v-hdr']],
+    ['DV HDR',['a-dv']],
+    ['DS4K 1080i',['1080p']],
+    ['480p SD',['480p']],
+    ['UHD 2160p 4K',['4K']],
+    ['4k hdr10 plus 12bit',['4K','v-hdr10p','12bit']],
+    ['Kazuji Instant · T1E2 🎬 DV-MV · 🔊💬 PT-BR',['original-MV','ready','combined-BR']],
+    ['Kazuji Instant 🎬 DV · 🔊💬 PT-BR',['original-world','ready','combined-BR']],
+    ['Kazuji Instant · T1E2 · A versão do diretor 🎬 EN · 💬 PT-BR',['original-world','ready','sub-BR']],
+  ]) assert.deepEqual(match(text).map(f=>f.id),expected,text);
+});
+
+test('Fusion keeps technical audio, channels and release badges alongside the two selected languages', () => {
+  for (const [text,expected] of [
+    ['DD+ DDP EAC3 Atmos 5.1',['a-at','a-dp','ch-51']],
+    ['BluRay REMUX TrueHD Atmos 7.1',['a-at','a-th','ch-71','q-r']],
+    ['DTS DTS-HD DTS-HD MA DTS:X',['a-dtsx']],
+    ['DTS:X',['a-dtsx']],
+    ['DTS-HD MA 6.1 Blu-Ray',['a-dtsma','6-1','q-b']],
+    ['DTS HD',['a-dtshd']],
+    ['DTS',['a-dts']],
+    ['WEB-DL AC3 REPACK',['a-dd','web-dl','repack']],
+    ['WEBRip AAC 2.0 PROPER',['aac','2-0','webrip','proper']],
+    ['DVDRip MP3 1.0',['mp3','1-0','dvdrip']],
+    ['HDCAM PCM',['pcm','hdcam']],
+    ['FLAC',['flac']],
+    ['Áudio: pt-BR, ja, es, fr · MULTI AUDIO · Legendas: pt-BR, es',[]],
+    ['Kazuji Instant · T1E2 🎬 JA-JP · 🔊💬 PT-BR · 7.1 GB',['original-JP','ready','combined-BR']],
+  ]) assert.deepEqual(match(text).map(f=>f.id),expected,text);
+  // A decoder hit for the audio codec must not suppress a dub-only badge from the title.
+  const dub=match('🔊 PT-BR')[0];
+  for(const codec of match('AAC EAC3 5.1')) assert.notEqual(codec.groupId,dub.groupId);
 });
 
 test('language tags and explicit Brazilian names rank real tracks within the same resolution', async () => {

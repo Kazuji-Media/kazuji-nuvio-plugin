@@ -35,10 +35,14 @@ Em **🎬 JA-JP · 🔊💬 PT-BR**, há áudio original japonês e áudio e leg
 
 ## Como ativar os selos
 
-1. Em **Perfil → Layout → Streams → URLs de emblemas Fusion**, importe a URL Raw do [pacote do Instant](../instant/badges.json) da mesma revisão do plugin.
-2. Ative **Mostrar no player**. Se houver vários pacotes, escolha o do Instant para o player.
+1. Em **Perfil → Layout → Streams → URLs de emblemas Fusion**, importe a URL Raw do [pacote do Instant](../instant/badges.json).
+2. Selecione o novo pacote para a lista e para o player. Ative **Mostrar no player**. Cada área usa um pacote por vez.
 
-Atualize o plugin e o pacote juntos. O player conserva os primeiros selos que couberem na fileira. A claquete dourada vem primeiro quando o arquivo tem áudio original, seguida de resolução, cubo do TorBox e faixas. O selo combinado tem o alto-falante no alto à esquerda e a legenda embaixo à direita. A bandeira retangular vem depois do símbolo. Um globo indica que a faixa identifica o idioma sem um país específico, como inglês sem região ou espanhol latino-americano.
+**Já tem o Instant 1.2.0?** Para recuperar os selos técnicos, basta atualizar o pacote Fusion. O manifesto, a chave do TorBox e o autoplay permanecem iguais. Confira se a nova importação indica **1.044 emblemas**.
+
+A claquete dourada vem primeiro quando o arquivo tem áudio original, seguida de resolução, cubo do TorBox e faixas. O selo combinado tem o alto-falante no alto à esquerda e a legenda embaixo à direita. A bandeira retangular vem depois do símbolo. Um globo indica que a faixa identifica o idioma sem um país específico, como inglês sem região ou espanhol latino-americano.
+
+O pacote inclui os selos técnicos do [catálogo Fusion original](https://kazuji-media.github.io/kazuji-nuvio-plugin/badges.json). Eles aparecem conforme os dados que o Nuvio recebe do player e da fonte. Por exemplo, um filme pode trazer HDR10+, Dolby Vision, IMAX, versão do diretor, versão estendida, Dolby Atmos, 5.1, BluRay, HEVC e 10 bits. Os selos de edição reconhecem os rótulos do Instant em português e as marcações em inglês. O player exibe apenas os primeiros selos que couberem na fileira. Uma fonte que não informa a edição ou o formato pode ficar sem o selo correspondente.
 
 O [Nuvio Mobile 1.0.1](https://github.com/NuvioMedia/NuvioMobile/blob/1.0.1/composeApp/src/commonMain/kotlin/com/nuvio/app/features/streams/StreamsRepository.kt#L431-L471) aplica o Fusion aos resultados de add-ons. A lista de plugins JavaScript mostra texto e símbolos. O [player](https://github.com/NuvioMedia/NuvioMobile/blob/1.0.1/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerBadges.kt#L20-L48) também pode reconhecer as faixas pelo nome do resultado.
 
@@ -65,4 +69,4 @@ Edite os módulos em [src/instant](../src/instant/) e execute `npm run build`. O
 
 Para gerar as imagens, rode `npm ci --prefix scripts/instant-badges --ignore-scripts` e `npm run render:instant-badges`. Para conferir a reprodução exata do JSON, rode `npm run render:instant-badges -- --check`. As dependências de renderização só são usadas no desenvolvimento.
 
-O [gerador](../scripts/instant-badges/render.js) usa as bandeiras vetoriais de 16 × 12 do [Flagpack 2.1.0](https://github.com/Yummygum/flagpack-core) sob [licença MIT](../scripts/instant-badges/FLAGPACK-LICENSE), pictogramas próprios e os [glifos do projeto](FUSION.md). As imagens PNG estão incorporadas ao JSON. O pacote principal de 54 emblemas continua separado.
+O [gerador](../scripts/instant-badges/render.js) usa as bandeiras vetoriais de 16 × 12 do [Flagpack 2.1.0](https://github.com/Yummygum/flagpack-core) sob [licença MIT](../scripts/instant-badges/FLAGPACK-LICENSE), pictogramas próprios e os [glifos do projeto](FUSION.md). O catálogo principal de 54 emblemas continua disponível separadamente. O Instant incorpora os PNGs de 41 deles, conserva os próprios selos de 4K, 1080p e 720p e substitui os dez selos antigos de idioma e áudio múltiplo pela identificação das faixas escolhidas. Execute `npm run build:badges` antes de regenerar o Instant se mudar o catálogo principal.
