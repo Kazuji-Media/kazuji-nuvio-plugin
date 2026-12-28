@@ -42,8 +42,27 @@ function trackLocale(track, name) {
   return (language + (match[2] || '') + region).toUpperCase();
 }
 
-function classifyTracks(tracks, originalCode, countries) {
-  const audio = new Set(), captions = new Set(), originals = new Set();
+function regionalTag(locale) {
+  return locale.replace(/-[A-Z]{4}(?=-)/, '');
+}
+
+function originalLocale(locales, originalCode, countries) {
+  if (!/^[a-z]{2,3}$/.test(originalCode)) return;
+  const matches = [...locales].filter(locale => {
+    const lang = locale.split('-')[0].toLowerCase();
+    if (lang !== originalCode) return false;
+    if (lang !== 'pt') return true;
+    const tag = regionalTag(locale);
+    return (tag === 'PT-PT' && countries.includes('PT') && !countries.includes('BR')) ||
+      (tag === 'PT-BR' && countries.includes('BR') && !countries.includes('PT'));
+  });
+  // Only choose among tags actually present. Never add a region to a generic track.
+  return matches.find(tag => tag.includes('-') && countries.includes(tag.split('-').pop())) ||
+    matches.find(tag => !tag.includes('-')) || matches[0];
+}
+
+function classifyTracks(tracks, originalCode, countries, preferred) {
+  const audio = new Set(), captions = new Set();
   for (const track of tracks) {
     if (track.kind === 'video') continue;
     const name = normalized(track.name);
@@ -51,33 +70,28 @@ function classifyTracks(tracks, originalCode, countries) {
     const locale = trackLocale(track, name);
     if (!locale) continue;
     if (locale.startsWith('PT') && /\b(english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name)) continue;
-    const lang = locale.split('-')[0].toLowerCase();
     if (track.kind === 'audio') {
       audio.add(locale);
-      const originalRegion = lang !== 'pt' ||
-        (locale === 'PT-PT' && countries.includes('PT') && !countries.includes('BR')) ||
-        (locale === 'PT-BR' && countries.includes('BR') && !countries.includes('PT'));
-      if (originalRegion && /^[a-z]{2,3}$/.test(originalCode) && lang === originalCode) originals.add(locale);
     } else if (!track.forced && !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
       captions.add(locale);
     }
   }
-  const dub = audio.has('PT-BR');
-  // A Brazilian original gets a star, but does not count as a second audio track.
-  const original = [...originals].some(locale => locale !== 'PT-BR');
-  const subtitles = captions.has('PT-BR');
-  const showAll = String(globalThis.SCRAPER_SETTINGS?.showAllLanguages) === 'true';
-  function row(items, isAudio) {
-    const priority = locale => locale === 'PT-BR' ? 2 :
-      (isAudio ? originals.has(locale) : locale.split('-')[0].toLowerCase() === originalCode) ? 1 : 0;
-    const ordered = [...items].sort((a, b) => priority(b) - priority(a));
-    const visible = showAll || ordered.length <= 2 ? ordered :
-      ordered.slice(0, priority(ordered[1]) ? 2 : 1);
-    const labels = visible.map(locale => (isAudio ? '🔊 ' : '💬 ') + locale +
-      (isAudio && originals.has(locale) ? ' ★ Original' : ''));
-    if (items.size > visible.length) labels.push('+' + (items.size - visible.length));
-    return labels.join(' · ');
+  const source = originalLocale(audio, originalCode, countries);
+  const selected = tag => regionalTag(tag) === preferred;
+  const preferredAudio = [...audio].find(selected);
+  const preferredSub = [...captions].find(selected);
+  const dub = Boolean(preferredAudio);
+  // A single track cannot count twice when ranking files.
+  const original = Boolean(source && !selected(source));
+  const subtitles = Boolean(preferredSub);
+  const labels = [];
+  if (source) labels.push('🎬 ' + source);
+  const localAudio = dub && (!source || original);
+  if (localAudio || subtitles) {
+    const tag = localAudio && subtitles && preferredAudio !== preferredSub ? preferred : preferredSub || preferredAudio;
+    labels.push((localAudio ? '🔊' : '') + (subtitles ? '💬' : '') + ' ' + tag);
   }
-  const label = [row(audio, true), row(captions, false)].filter(Boolean).join('\n');
-  return {dub, original, subtitles, label};
+  const originalSub = source || originalLocale(captions, originalCode, countries);
+  if (originalSub && captions.has(originalSub) && !selected(originalSub)) labels.push('💬 ' + originalSub);
+  return {dub, original, subtitles, label: labels.join(' · ')};
 }

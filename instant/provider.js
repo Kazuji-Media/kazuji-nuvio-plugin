@@ -486,8 +486,27 @@ function trackLocale(track, name) {
   return (language + (match[2] || '') + region).toUpperCase();
 }
 
-function classifyTracks(tracks, originalCode, countries) {
-  const audio = new Set(), captions = new Set(), originals = new Set();
+function regionalTag(locale) {
+  return locale.replace(/-[A-Z]{4}(?=-)/, '');
+}
+
+function originalLocale(locales, originalCode, countries) {
+  if (!/^[a-z]{2,3}$/.test(originalCode)) return;
+  const matches = [...locales].filter(locale => {
+    const lang = locale.split('-')[0].toLowerCase();
+    if (lang !== originalCode) return false;
+    if (lang !== 'pt') return true;
+    const tag = regionalTag(locale);
+    return (tag === 'PT-PT' && countries.includes('PT') && !countries.includes('BR')) ||
+      (tag === 'PT-BR' && countries.includes('BR') && !countries.includes('PT'));
+  });
+  // Only choose among tags actually present. Never add a region to a generic track.
+  return matches.find(tag => tag.includes('-') && countries.includes(tag.split('-').pop())) ||
+    matches.find(tag => !tag.includes('-')) || matches[0];
+}
+
+function classifyTracks(tracks, originalCode, countries, preferred) {
+  const audio = new Set(), captions = new Set();
   for (const track of tracks) {
     if (track.kind === 'video') continue;
     const name = normalized(track.name);
@@ -495,38 +514,48 @@ function classifyTracks(tracks, originalCode, countries) {
     const locale = trackLocale(track, name);
     if (!locale) continue;
     if (locale.startsWith('PT') && /\b(english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name)) continue;
-    const lang = locale.split('-')[0].toLowerCase();
     if (track.kind === 'audio') {
       audio.add(locale);
-      const originalRegion = lang !== 'pt' ||
-        (locale === 'PT-PT' && countries.includes('PT') && !countries.includes('BR')) ||
-        (locale === 'PT-BR' && countries.includes('BR') && !countries.includes('PT'));
-      if (originalRegion && /^[a-z]{2,3}$/.test(originalCode) && lang === originalCode) originals.add(locale);
     } else if (!track.forced && !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
       captions.add(locale);
     }
   }
-  const dub = audio.has('PT-BR');
-  // A Brazilian original gets a star, but does not count as a second audio track.
-  const original = [...originals].some(locale => locale !== 'PT-BR');
-  const subtitles = captions.has('PT-BR');
-  const showAll = String(globalThis.SCRAPER_SETTINGS?.showAllLanguages) === 'true';
-  function row(items, isAudio) {
-    const priority = locale => locale === 'PT-BR' ? 2 :
-      (isAudio ? originals.has(locale) : locale.split('-')[0].toLowerCase() === originalCode) ? 1 : 0;
-    const ordered = [...items].sort((a, b) => priority(b) - priority(a));
-    const visible = showAll || ordered.length <= 2 ? ordered :
-      ordered.slice(0, priority(ordered[1]) ? 2 : 1);
-    const labels = visible.map(locale => (isAudio ? '🔊 ' : '💬 ') + locale +
-      (isAudio && originals.has(locale) ? ' ★ Original' : ''));
-    if (items.size > visible.length) labels.push('+' + (items.size - visible.length));
-    return labels.join(' · ');
+  const source = originalLocale(audio, originalCode, countries);
+  const selected = tag => regionalTag(tag) === preferred;
+  const preferredAudio = [...audio].find(selected);
+  const preferredSub = [...captions].find(selected);
+  const dub = Boolean(preferredAudio);
+  // A single track cannot count twice when ranking files.
+  const original = Boolean(source && !selected(source));
+  const subtitles = Boolean(preferredSub);
+  const labels = [];
+  if (source) labels.push('🎬 ' + source);
+  const localAudio = dub && (!source || original);
+  if (localAudio || subtitles) {
+    const tag = localAudio && subtitles && preferredAudio !== preferredSub ? preferred : preferredSub || preferredAudio;
+    labels.push((localAudio ? '🔊' : '') + (subtitles ? '💬' : '') + ' ' + tag);
   }
-  const label = [row(audio, true), row(captions, false)].filter(Boolean).join('\n');
-  return {dub, original, subtitles, label};
+  const originalSub = source || originalLocale(captions, originalCode, countries);
+  if (originalSub && captions.has(originalSub) && !selected(originalSub)) labels.push('💬 ' + originalSub);
+  return {dub, original, subtitles, label: labels.join(' · ')};
 }
 
 'use strict';
+
+const preferredLanguages = {
+  'pt-BR':'Português (Brasil)', 'pt-PT':'Português (Portugal)',
+  'es-MX':'Espanhol (México)', 'es-ES':'Espanhol (Espanha)', 'es-419':'Espanhol (América Latina)',
+  'en-US':'Inglês (Estados Unidos)', 'en-GB':'Inglês (Reino Unido)',
+  'fr-FR':'Francês (França)', 'fr-CA':'Francês (Canadá)', 'de-DE':'Alemão (Alemanha)',
+  'it-IT':'Italiano (Itália)', 'ja-JP':'Japonês (Japão)', 'ko-KR':'Coreano (Coreia do Sul)',
+  'zh-CN':'Chinês (China)', 'zh-TW':'Chinês (Taiwan)', 'hi-IN':'Hindi (Índia)',
+};
+
+function preferredLanguage() {
+  const value = String(globalThis.SCRAPER_SETTINGS?.preferredLanguage || '').trim().toLowerCase().replace(/[-_]/g, '');
+  const choice = Object.keys(preferredLanguages).find(tag => tag.toLowerCase().replace('-', '') === value);
+  return (choice || 'pt-BR').toUpperCase();
+}
 
 function onSettings() {
   return [
@@ -536,12 +565,13 @@ function onSettings() {
       description: 'A chave fica neste perfil e é enviada apenas ao TorBox. Algumas versões do Nuvio deixam o texto visível.',
     },
     {
-      type: 'toggle', key: 'showAllLanguages', label: 'Mostrar todos os idiomas', defaultValue: false,
-      description: 'Exibe todos os áudios e legendas identificados. Desativado, prioriza PT-BR e o idioma original e resume os demais em +N.',
+      type: 'select', key: 'preferredLanguage', label: 'Idioma preferido', defaultValue: 'pt-BR',
+      options: Object.entries(preferredLanguages).map(([value,label]) => ({value,label})),
+      description: 'Mostra apenas o idioma escolhido e o original da obra. A região da faixa precisa ser confirmada.',
     },
     {
       type: 'info',
-      label: 'Prioridade para 4K, depois 2K, 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
+      label: 'Prioridade para 4K, 2K, 1080p e 720p. Áudio no idioma preferido ou áudio original com legenda completa no idioma preferido.',
     },
   ];
 }
@@ -558,7 +588,7 @@ function streamFor(work, media, basename) {
     width >= 1920 || height >= 1080 ? 2 :
     width >= 1280 || height >= 720 ? 1 : 0;
   const quality = ['', '720p', '1080p', '2K', '4K'][rank];
-  const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
+  const languagesFound = classifyTracks(media.tracks, work.original, work.countries, work.preferred);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
   const detail = work.series ? work.episodeName : movieEdition(work, basename);
@@ -569,7 +599,7 @@ function streamFor(work, media, basename) {
   const stream = {
     name, title: name, url: media.url, headers: media.headers, quality,
     size: (media.size / 1e9).toFixed(2).replace('.', ',') + ' GB',
-    language: '⚡ Pronto' + (subtitles ? '' : ' · Leg. PT-BR não confirmada'),
+    language: 'Em cache' + (subtitles ? '' : ' · Leg. ' + work.preferred + ' não confirmada'),
     type: 'direct',
   };
   return {stream, rank, score, dub};
@@ -622,6 +652,7 @@ async function getStreams(id, mediaType, season, episode) {
   try {
     const work = await metadata(request);
     if (!work) return [];
+    work.preferred = preferredLanguage();
     const entries = await library(key, work);
     if (work.series && entries.length) work.episodeName = await work.episodeTitle();
     return choose(await verifyCandidates(key, work, entries));

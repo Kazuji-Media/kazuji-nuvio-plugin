@@ -1,5 +1,20 @@
 'use strict';
 
+const preferredLanguages = {
+  'pt-BR':'Português (Brasil)', 'pt-PT':'Português (Portugal)',
+  'es-MX':'Espanhol (México)', 'es-ES':'Espanhol (Espanha)', 'es-419':'Espanhol (América Latina)',
+  'en-US':'Inglês (Estados Unidos)', 'en-GB':'Inglês (Reino Unido)',
+  'fr-FR':'Francês (França)', 'fr-CA':'Francês (Canadá)', 'de-DE':'Alemão (Alemanha)',
+  'it-IT':'Italiano (Itália)', 'ja-JP':'Japonês (Japão)', 'ko-KR':'Coreano (Coreia do Sul)',
+  'zh-CN':'Chinês (China)', 'zh-TW':'Chinês (Taiwan)', 'hi-IN':'Hindi (Índia)',
+};
+
+function preferredLanguage() {
+  const value = String(globalThis.SCRAPER_SETTINGS?.preferredLanguage || '').trim().toLowerCase().replace(/[-_]/g, '');
+  const choice = Object.keys(preferredLanguages).find(tag => tag.toLowerCase().replace('-', '') === value);
+  return (choice || 'pt-BR').toUpperCase();
+}
+
 function onSettings() {
   return [
     {
@@ -8,12 +23,13 @@ function onSettings() {
       description: 'A chave fica neste perfil e é enviada apenas ao TorBox. Algumas versões do Nuvio deixam o texto visível.',
     },
     {
-      type: 'toggle', key: 'showAllLanguages', label: 'Mostrar todos os idiomas', defaultValue: false,
-      description: 'Exibe todos os áudios e legendas identificados. Desativado, prioriza PT-BR e o idioma original e resume os demais em +N.',
+      type: 'select', key: 'preferredLanguage', label: 'Idioma preferido', defaultValue: 'pt-BR',
+      options: Object.entries(preferredLanguages).map(([value,label]) => ({value,label})),
+      description: 'Mostra apenas o idioma escolhido e o original da obra. A região da faixa precisa ser confirmada.',
     },
     {
       type: 'info',
-      label: 'Prioridade para 4K, depois 2K, 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
+      label: 'Prioridade para 4K, 2K, 1080p e 720p. Áudio no idioma preferido ou áudio original com legenda completa no idioma preferido.',
     },
   ];
 }
@@ -30,7 +46,7 @@ function streamFor(work, media, basename) {
     width >= 1920 || height >= 1080 ? 2 :
     width >= 1280 || height >= 720 ? 1 : 0;
   const quality = ['', '720p', '1080p', '2K', '4K'][rank];
-  const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
+  const languagesFound = classifyTracks(media.tracks, work.original, work.countries, work.preferred);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
   const detail = work.series ? work.episodeName : movieEdition(work, basename);
@@ -41,7 +57,7 @@ function streamFor(work, media, basename) {
   const stream = {
     name, title: name, url: media.url, headers: media.headers, quality,
     size: (media.size / 1e9).toFixed(2).replace('.', ',') + ' GB',
-    language: '⚡ Pronto' + (subtitles ? '' : ' · Leg. PT-BR não confirmada'),
+    language: 'Em cache' + (subtitles ? '' : ' · Leg. ' + work.preferred + ' não confirmada'),
     type: 'direct',
   };
   return {stream, rank, score, dub};
@@ -94,6 +110,7 @@ async function getStreams(id, mediaType, season, episode) {
   try {
     const work = await metadata(request);
     if (!work) return [];
+    work.preferred = preferredLanguage();
     const entries = await library(key, work);
     if (work.series && entries.length) work.episodeName = await work.episodeTitle();
     return choose(await verifyCandidates(key, work, entries));
