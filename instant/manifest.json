@@ -1,0 +1,23 @@
+{
+  "name": "Kazuji Instant",
+  "version": "1.2.0",
+  "author": "Kazuji Media",
+  "description": "TorBox direto no Nuvio Mobile. Confere o arquivo e mostra apenas o idioma original e o preferido.",
+  "scrapers": [
+    {
+      "id": "kazuji-instant",
+      "name": "Kazuji Instant",
+      "version": "1.2.0",
+      "filename": "provider.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "hasSettings": true,
+      "description": "TorBox direto no Nuvio Mobile. Confere o arquivo e mostra apenas o idioma original e o preferido.",
+      "supportsExternalPlayer": false,
+      "logo": "https://raw.githubusercontent.com/Kazuji-Media/kazuji-nuvio-plugin/main/assets/logo-nuvio.jpg"
+    }
+  ]
+}

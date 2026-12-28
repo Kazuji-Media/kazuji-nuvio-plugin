@@ -1,0 +1,9 @@
+{
+  "name": "kazuji-instant-badge-renderer",
+  "private": true,
+  "description": "Build-only dependencies for the Kazuji Instant Fusion artwork",
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "flagpack-core": "2.1.0"
+  }
+}

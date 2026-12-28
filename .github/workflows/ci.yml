@@ -14,6 +14,8 @@ jobs:
           node-version: '22'
       - run: npm run check
       - run: npm test
+      - run: npm ci --prefix scripts/instant-badges --ignore-scripts --no-audit --no-fund
+      - run: npm run render:instant-badges -- --check
       - run: npm run check:badge-images
         env:
           BADGE_IMAGE_REF: ${{ github.head_ref || github.ref_name }}
