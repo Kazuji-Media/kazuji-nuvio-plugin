@@ -109,7 +109,8 @@ test('Play T1E2 resolves only that TorBox file, verifies its MKV tracks, and kee
   assert.deepEqual(Object.entries(rows[0].headers),[['Authorization','Basic '+btoa('torbox:'+testKey)]]);
   assert.match(rows[0].name,/Kazuji Instant.*T1E2/);
   assert.equal(rows[0].quality,'4K');
-  assert.match(rows[0].language,/PT-BR.*EN.*leg.*PT-BR/i);
+  assert.match(rows[0].name,/🔊 PT-BR · 🔊 EN ★ Original\n💬 PT-BR$/);
+  assert.equal(rows[0].language,'⚡ Pronto');
   assert.match(rows[0].size,/7[,.]65 GB/);
   assert.ok(!JSON.stringify(rows).includes(testKey));
   assert.deepEqual(api.calls.filter(c=>c.u.hostname==='webdav.torbox.app').map(c=>c.u.href),[dav(e2)]);
@@ -135,7 +136,7 @@ test('real dimensions outrank release names and dubbing, with a labeled manual 1
   ]);
   assert.match(results[0].name,/^Kazuji Instant/);
   assert.match(results[1].name,/^Reserva/);
-  assert.match(results[0].language,/^Áudio EN.*PT-BR$/);
+  assert.match(results[0].name,/🔊 EN ★ Original\n💬 PT-BR$/);
 });
 
 test('ambiguous Portuguese, commentary, signs and a forced-only subtitle never unlock autoplay', async () => {
@@ -155,6 +156,73 @@ test('ambiguous Portuguese, commentary, signs and a forced-only subtitle never u
     const api=service({media:{5:mkv(tracks)}});
     assert.equal((await ready(api).getStreams('291','tv',1,2)).length,0,name);
   }
+});
+
+test('the Play label uses a confirmed local episode title and survives missing or mismatched metadata', async () => {
+  const title={season_number:1,episode_number:2,name:'A última maré'};
+  for (const [metadata,visible] of [[title,true],[{...title,episode_number:1},false],[null,false]]) {
+    const api=service({handler(u,options,json) {
+      if (u.pathname==='/3/tv/291/season/1/episode/2' && u.searchParams.get('language')==='pt-BR') {
+        return json(metadata,metadata?200:404);
+      }
+    }});
+    const [result]=await ready(api).getStreams('291','tv',1,2);
+    assert.equal(result.url,dav(e2));
+    assert.match(result.name,/^Kazuji Instant · T1E2/);
+    assert.equal(result.name.includes(' · A última maré'),visible);
+    assert.equal(result.title,result.name);
+  }
+});
+
+test('Play prefers real 2K over a dubbed 1080p, including a cropped 1440p master, and still prefers 4K', async () => {
+  const full = video(1,'Porto Leste S01E02 DS4K.mkv');
+  const quad = video(2,'Porto Leste S01E02 WEB-DL.mkv');
+  const ultra = video(3,'Porto Leste S01E02 HEVC.mkv');
+  for (const height of [1440,1068]) {
+    const media = {
+      1:mkv({width:1920,height:802}),
+      2:mkv({width:2560,height,audio:['eng']}),
+      3:mkv({width:3840,height:1606,audio:['eng']}),
+    };
+    for (const [files,quality,chosen] of [[[full,quad],'2K',quad],[[full,quad,ultra],'4K',ultra]]) {
+      const [best] = await ready(service({downloads:[pack(files)],media})).getStreams(291,'tv',1,2);
+      assert.deepEqual([best.quality,best.url],[quality,dav(chosen)]);
+    }
+  }
+});
+
+test('Play preserves regions, separates audio and full captions and counts extra languages once', async () => {
+  const api=service({metadata:{...show,original_language:'ja'},media:{5:mkv({
+    audio:['es-MX','jpn_JP','pt-BR','pt-BR','pt-PT',['fr-FR','Commentary']],
+    subs:['en','pt-PT','zh-Hant-TW','pt-BR','pt-BR','es-419',['ja-JP','Signs only']],
+  })}});
+  const plugin=ready(api);
+  const [compact]=await plugin.getStreams('291','tv',1,2);
+  assert.equal(compact.name,'Kazuji Instant · T1E2\n🔊 PT-BR · 🔊 JA-JP ★ Original · +2\n💬 PT-BR · +4');
+  const option=plugin.onSettings().find(field=>field.key==='showAllLanguages');
+  assert.equal(option.type,'toggle');
+  assert.equal(option.defaultValue,false);
+  const [full]=await ready(api,{showAllLanguages:'true'}).getStreams('291','tv',1,2);
+  assert.equal(full.name,'Kazuji Instant · T1E2\n🔊 PT-BR · 🔊 JA-JP ★ Original · 🔊 ES-MX · 🔊 PT-PT\n'+
+    '💬 PT-BR · 💬 EN · 💬 PT-PT · 💬 ZH-HANT-TW · 💬 ES-419');
+  assert.equal(full.url,compact.url);
+});
+
+test('the Fusion import matches Play audio, original and caption independently without assigning countries to plain languages', async () => {
+  const {filters}=JSON.parse(fs.readFileSync(path.join(directory,'badges.json'),'utf8'));
+  const api=service({metadata:{...show,original_language:'ja'},media:{5:mkv({
+    audio:['pt-BR','ja-JP','es-MX'],subs:['pt-BR','en','pt-PT',['ja-JP','Forced']],
+  })}});
+  const [stream]=await ready(api,{showAllLanguages:true}).getStreams('291','tv',1,2);
+  const match=text=>filters.filter(f=>f.isEnabled && new RegExp(f.pattern,'u').test(text.replace(/\s+/g,' ')));
+  const hit=match(stream.name);
+  assert.deepEqual(hit.map(f=>f.id),['ready','audio-BR','original-JP','sub-BR','audio-MX','sub-PT','sub-world']);
+  for(const badge of hit)assert.match(badge.imageURL,/^data:image\/png;base64,iVBOR/);
+  assert.equal(new Set(hit.map(f=>f.imageURL)).size,hit.length);
+  assert.deepEqual(match('🔊 EN ★ Original 💬 ES-419').map(f=>f.id),['original-world','sub-world']);
+  assert.deepEqual(match('DS4K 1080p DUAL por').map(f=>f.id),['1080p']);
+  assert.deepEqual(match('1440p 2K').map(f=>f.id),['2K']);
+  assert.deepEqual(match('PT-BR e JA-JP').map(f=>f.id),[]);
 });
 
 test('language tags and explicit Brazilian names rank real tracks within the same resolution', async () => {
@@ -225,7 +293,7 @@ test('movie and anime aliases are searched without credentials leaving TorBox, w
     }});
   const rows=await ready(api).getStreams('291','tv',3,12);
   assert.equal(rows.length,1);
-  assert.match(rows[0].language,/JA/);
+  assert.match(rows[0].name,/🔊 JA ★ Original/);
   assert.equal(api.calls.filter(c=>c.u.hostname==='webdav.torbox.app').length,1);
   const film={id:100,title:'A casa',original_title:'The House',original_language:'en',release_date:'1991-09-10'};
   const movie=service({metadata:film,downloads:[pack([video(0,'The.House.1991.REMASTERED.2160p.mkv')],{name:'The House 1991'})],
@@ -234,7 +302,21 @@ test('movie and anime aliases are searched without credentials leaving TorBox, w
     }});
   const films=await ready(movie).getStreams('tmdb:100','movie');
   assert.equal(films[0].quality,'4K');
-  assert.equal(films[0].name,'Kazuji Instant');
+  assert.equal(films[0].name.split('\n')[0],'Kazuji Instant · Remasterizada');
+});
+
+test('movie edition comes from the matching file after the year, never the title or a sibling', async () => {
+  const film={id:100,title:'Final Cut',original_language:'en',release_date:'1991-09-10'};
+  for (const [release,label] of [
+    ["Director's.Cut.2160p",'Versão do diretor'],['EXTENDED.1080p','Versão estendida'],
+    ['1440p.Final.Cut','Corte final'],['2K.IMAX','IMAX'],['REMASTERED.4K','Remasterizada'],
+    ['WEB-DL.4K',''],
+  ]) {
+    const item=video(7,'Final.Cut.1991.'+release+'.mkv');
+    const api=service({metadata:film,downloads:[pack([item],{name:'Final Cut 1991 Uncut'})]});
+    const [result]=await ready(api).getStreams(100,'movie');
+    assert.equal(result?.name.split('\n')[0],'Kazuji Instant'+(label?' · '+label:''),release);
+  }
 });
 
 test('wrong works, unnumbered requests, combined episodes, samples and contradictory paths never reach playback', async () => {
@@ -365,7 +447,7 @@ test('Portuguese originals never count the same Brazilian track twice or conflat
     const api=service({metadata:{...show,original_language:'pt',origin_country:['BR']},media:{5:mkv({audio:[lang]})}});
     const rows=await ready(api).getStreams('291','tv',1,2);
     assert.equal(rows.length,+allowed,lang);
-    if(allowed)assert.equal(rows[0].language,'Áudio PT-BR · Leg. PT-BR');
+    if(allowed)assert.equal(rows[0].name,'Kazuji Instant · T1E2\n🔊 PT-BR ★ Original\n💬 PT-BR');
   }
 });
 

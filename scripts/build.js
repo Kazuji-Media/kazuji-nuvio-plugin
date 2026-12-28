@@ -41,8 +41,8 @@ bundle('legacy/provider.js');
 console.log('Nuvio: '+profiles.length+' fornecedores, manifestos individuais e plugin legado verificados.');
 
 // Standalone repository. Never inherit the aggregators or their key forwarding.
-const instantVersion = '1.0.1';
-const instantCode = banner + ['metadata', 'matroska', 'mp4', 'torbox', 'provider']
+const instantVersion = '1.1.0';
+const instantCode = banner + ['metadata', 'matroska', 'mp4', 'torbox', 'tracks', 'provider']
   .map(name => fs.readFileSync(path.join(root, 'src/instant', name + '.js'), 'utf8')).join('\n');
 new vm.Script(instantCode, {filename: 'instant/provider.js'});
 write('instant/provider.js', instantCode);

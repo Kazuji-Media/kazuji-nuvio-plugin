@@ -51,7 +51,14 @@ async function metadata(request) {
     .filter(t => typeof t === 'string' && normalized(t));
   if (!titles.length || !/^(?:18|19|20)\d{2}$/.test(year)) return null;
   const titleChecks = new Map();
+  const episodePath = 'tv/' + tmdb + '/season/' + request.season + '/episode/' + request.episode;
   let episodeLookup;
+  async function episodeTitle() {
+    const episode = await lookup(episodePath, '').catch(() => null);
+    if (episode?.season_number !== request.season || episode.episode_number !== request.episode ||
+        typeof episode.name !== 'string') return '';
+    return episode.name.replace(/\s+/g, ' ').trim();
+  }
   async function confirmSeries(title, suffix) {
     if (!titleChecks.has(title)) {
       const query = 'query=' + encodeURIComponent(title);
@@ -64,8 +71,7 @@ async function metadata(request) {
     }
     if (await titleChecks.get(title)) return true;
     if (!episodeLookup) {
-      const path = 'tv/' + tmdb + '/season/' + request.season + '/episode/' + request.episode;
-      episodeLookup = lookup(path, '', 'en-US').catch(() => null);
+      episodeLookup = lookup(episodePath, '', 'en-US').catch(() => null);
     }
     const episode = await episodeLookup;
     const name = normalized(episode?.name);
@@ -73,10 +79,27 @@ async function metadata(request) {
       name.length >= 5 && !/^(?:episode|chapter|part) [0-9]+$/.test(name) &&
       (suffix === name || suffix.startsWith(name + ' '));
   }
-  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries};
+  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries, episodeTitle};
 }
 
-const releaseInfo = /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+const releaseInfo = /^(?:2k|4k|8k|uhd|720p?|1080[pi]?|1440p?|2160p?|3840x\d+|2560x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|director(?: ?s)? cut|final cut|versao (?:do diretor|estendida)|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+
+function movieEdition(work, basename) {
+  const name = normalized(basename.replace(/^(?:\[[^\]]{1,45}\]\s*){1,2}/, '').replace(/\.[^.]+$/, ''));
+  const prefix = work.titles.map(t => normalized(t) + ' ' + work.year + ' ').find(t => name.startsWith(t));
+  if (!prefix) return '';
+  const suffix = name.slice(prefix.length);
+  return [
+    [/\b(?:director(?: ?s)? cut|versao do diretor)\b/, 'Versão do diretor'],
+    [/\b(?:extended|versao estendida)\b/, 'Versão estendida'],
+    [/\bfinal cut\b/, 'Corte final'],
+    [/\btheatrical\b/, 'Versão de cinema'],
+    [/\buncut\b/, 'Sem cortes'],
+    [/\bimax\b/, 'IMAX'],
+    [/\bremaster(?:ed)?\b/, 'Remasterizada'],
+    [/\brestored\b/, 'Restaurada'],
+  ].filter(([pattern]) => pattern.test(suffix)).map(([,title]) => title).join(' · ');
+}
 
 function packMatches(work, file, expected, parent) {
   const folders = file.name.split('/').slice(0, -1).map(normalized);
@@ -421,6 +444,90 @@ async function probe(key, candidate) {
 
 'use strict';
 
+// ISO 639-2 terminology and bibliographic codes with a two-letter equivalent.
+// Regional tags come from the track. The language alone never identifies a country.
+const languageCodes = {
+  aar:'aa', abk:'ab', afr:'af', aka:'ak', alb:'sq', amh:'am', ara:'ar', arg:'an', arm:'hy', asm:'as',
+  ava:'av', ave:'ae', aym:'ay', aze:'az', bak:'ba', bam:'bm', baq:'eu', bel:'be', ben:'bn', bih:'bh',
+  bis:'bi', bod:'bo', bos:'bs', bre:'br', bul:'bg', bur:'my', cat:'ca', ces:'cs', cha:'ch', che:'ce',
+  chi:'zh', chu:'cu', chv:'cv', cor:'kw', cos:'co', cre:'cr', cym:'cy', cze:'cs', dan:'da', deu:'de',
+  div:'dv', dut:'nl', dzo:'dz', ell:'el', eng:'en', epo:'eo', est:'et', eus:'eu', ewe:'ee', fao:'fo',
+  fas:'fa', fij:'fj', fin:'fi', fra:'fr', fre:'fr', fry:'fy', ful:'ff', geo:'ka', ger:'de', gla:'gd',
+  gle:'ga', glg:'gl', glv:'gv', gre:'el', grn:'gn', guj:'gu', hat:'ht', hau:'ha', heb:'he', her:'hz',
+  hin:'hi', hmo:'ho', hrv:'hr', hun:'hu', hye:'hy', ibo:'ig', ice:'is', ido:'io', iii:'ii', iku:'iu',
+  ile:'ie', ina:'ia', ind:'id', ipk:'ik', isl:'is', ita:'it', jav:'jv', jpn:'ja', kal:'kl', kan:'kn',
+  kas:'ks', kat:'ka', kau:'kr', kaz:'kk', khm:'km', kik:'ki', kin:'rw', kir:'ky', kom:'kv', kon:'kg',
+  kor:'ko', kua:'kj', kur:'ku', lao:'lo', lat:'la', lav:'lv', lim:'li', lin:'ln', lit:'lt', ltz:'lb',
+  lub:'lu', lug:'lg', mac:'mk', mah:'mh', mal:'ml', mao:'mi', mar:'mr', may:'ms', mkd:'mk', mlg:'mg',
+  mlt:'mt', mon:'mn', mri:'mi', msa:'ms', mya:'my', nau:'na', nav:'nv', nbl:'nr', nde:'nd', ndo:'ng',
+  nep:'ne', nld:'nl', nno:'nn', nob:'nb', nor:'no', nya:'ny', oci:'oc', oji:'oj', ori:'or', orm:'om',
+  oss:'os', pan:'pa', per:'fa', pli:'pi', pol:'pl', por:'pt', pus:'ps', que:'qu', roh:'rm', ron:'ro',
+  rum:'ro', run:'rn', rus:'ru', sag:'sg', san:'sa', sin:'si', slk:'sk', slo:'sk', slv:'sl', sme:'se',
+  smo:'sm', sna:'sn', snd:'sd', som:'so', sot:'st', spa:'es', sqi:'sq', srd:'sc', srp:'sr', ssw:'ss',
+  sun:'su', swa:'sw', swe:'sv', tah:'ty', tam:'ta', tat:'tt', tel:'te', tgk:'tg', tgl:'tl', tha:'th',
+  tib:'bo', tir:'ti', ton:'to', tsn:'tn', tso:'ts', tuk:'tk', tur:'tr', twi:'tw', uig:'ug', ukr:'uk',
+  urd:'ur', uzb:'uz', ven:'ve', vie:'vi', vol:'vo', wel:'cy', wln:'wa', wol:'wo', xho:'xh', yid:'yi',
+  yor:'yo', zha:'za', zho:'zh', zul:'zu',
+};
+
+function trackLocale(track, name) {
+  const tag = track.language.trim().replace(/_/g, '-').toLowerCase();
+  const brName = /\b(pt br|ptbr|portugues(?:e)? (?:brasil|brazil|brasileiro|br)|brazilian portuguese)\b/.test(name);
+  const ptName = /\b(portugal|pt pt|ptpt|europeu|european portuguese)\b/.test(name);
+  if (brName && ptName) return '';
+  if (brName && /^(?:(?:pt|por)(?:-br)?|und)?$/.test(tag)) return 'PT-BR';
+  if (ptName && /^(?:pt|por)$/.test(tag)) return 'PT-PT';
+  const match = /^([a-z]{2,3})(-[a-z]{4})?(-(?:[a-z]{2}|\d{3}))?$/.exec(tag);
+  if (!match || /^(?:und|mul|zxx|mis)$/.test(match[1])) return '';
+  const language = languageCodes[match[1]] || match[1];
+  const region = match[3] || '';
+  if (language === 'pt' && ((region === '-br' && ptName) || (region !== '-br' && brName))) return '';
+  if (language !== 'pt' && (brName || ptName)) return '';
+  return (language + (match[2] || '') + region).toUpperCase();
+}
+
+function classifyTracks(tracks, originalCode, countries) {
+  const audio = new Set(), captions = new Set(), originals = new Set();
+  for (const track of tracks) {
+    if (track.kind === 'video') continue;
+    const name = normalized(track.name);
+    if (/\b(commentary|comments|comentarios?|audiodescricao|audio description|descriptive audio)\b/.test(name)) continue;
+    const locale = trackLocale(track, name);
+    if (!locale) continue;
+    if (locale.startsWith('PT') && /\b(english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name)) continue;
+    const lang = locale.split('-')[0].toLowerCase();
+    if (track.kind === 'audio') {
+      audio.add(locale);
+      const originalRegion = lang !== 'pt' ||
+        (locale === 'PT-PT' && countries.includes('PT') && !countries.includes('BR')) ||
+        (locale === 'PT-BR' && countries.includes('BR') && !countries.includes('PT'));
+      if (originalRegion && /^[a-z]{2,3}$/.test(originalCode) && lang === originalCode) originals.add(locale);
+    } else if (!track.forced && !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
+      captions.add(locale);
+    }
+  }
+  const dub = audio.has('PT-BR');
+  // A Brazilian original gets a star, but does not count as a second audio track.
+  const original = [...originals].some(locale => locale !== 'PT-BR');
+  const subtitles = captions.has('PT-BR');
+  const showAll = String(globalThis.SCRAPER_SETTINGS?.showAllLanguages) === 'true';
+  function row(items, isAudio) {
+    const priority = locale => locale === 'PT-BR' ? 2 :
+      (isAudio ? originals.has(locale) : locale.split('-')[0].toLowerCase() === originalCode) ? 1 : 0;
+    const ordered = [...items].sort((a, b) => priority(b) - priority(a));
+    const visible = showAll || ordered.length <= 2 ? ordered :
+      ordered.slice(0, priority(ordered[1]) ? 2 : 1);
+    const labels = visible.map(locale => (isAudio ? '🔊 ' : '💬 ') + locale +
+      (isAudio && originals.has(locale) ? ' ★ Original' : ''));
+    if (items.size > visible.length) labels.push('+' + (items.size - visible.length));
+    return labels.join(' · ');
+  }
+  const label = [row(audio, true), row(captions, false)].filter(Boolean).join('\n');
+  return {dub, original, subtitles, label};
+}
+
+'use strict';
+
 function onSettings() {
   return [
     {
@@ -429,68 +536,40 @@ function onSettings() {
       description: 'A chave fica neste perfil e é enviada apenas ao TorBox. Algumas versões do Nuvio deixam o texto visível.',
     },
     {
+      type: 'toggle', key: 'showAllLanguages', label: 'Mostrar todos os idiomas', defaultValue: false,
+      description: 'Exibe todos os áudios e legendas identificados. Desativado, prioriza PT-BR e o idioma original e resume os demais em +N.',
+    },
+    {
       type: 'info',
-      label: 'Prioridade para 4K, depois 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
+      label: 'Prioridade para 4K, depois 2K, 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
     },
   ];
 }
 
-// Common ISO 639-2 tags in Matroska and MP4. Unknown codes are never assumed to be English.
-const languageCodes = {
-  eng:'en', por:'pt', jpn:'ja', spa:'es', fra:'fr', fre:'fr', deu:'de', ger:'de',
-  ita:'it', kor:'ko', chi:'zh', zho:'zh', rus:'ru', hin:'hi', tha:'th', ara:'ar',
-  dan:'da', swe:'sv', tur:'tr', pol:'pl', nor:'no', nld:'nl', dut:'nl', fin:'fi',
-  heb:'he', ces:'cs', cze:'cs', tam:'ta', tel:'te', ben:'bn', mal:'ml', vie:'vi',
-  ind:'id', hun:'hu', ukr:'uk', yue:'yue', ron:'ro', rum:'ro', ell:'el', gre:'el',
-};
-
-function classifyTracks(tracks, originalCode, countries) {
-  let dub = false, original = false, subtitles = false;
-  for (const track of tracks) {
-    if (track.kind === 'video') continue;
-    const name = normalized(track.name);
-    if (/\b(commentary|comments|comentarios?|audiodescricao|audio description|descriptive audio)\b/.test(name)) continue;
-    const tag = track.language.trim().replace(/_/g, '-').toLowerCase();
-    const code = tag.split('-')[0];
-    const lang = languageCodes[code] || code;
-    const brazilianName = /\b(pt br|ptbr|portugues(?:e)? (?:brasil|brazil|brasileiro)|brazilian portuguese)\b/.test(name);
-    const regionalConflict = /\b(portugal|pt pt|ptpt|europeu|european|english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name);
-    const br = !regionalConflict && (/^(?:pt|por)-br$/.test(tag) ||
-      (brazilianName && /^(?:pt|por|und)?$/.test(tag)));
-    if (track.kind === 'audio') {
-      dub ||= br;
-      const originalRegion = originalCode !== 'pt' ||
-        (tag === 'pt-pt' && countries.includes('PT') && !countries.includes('BR'));
-      original ||= !br && originalRegion && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
-    } else if (br && !track.forced &&
-        !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
-      subtitles = true;
-    }
-  }
-  return {dub, original, subtitles};
-}
-
-function streamFor(work, media) {
+function streamFor(work, media, basename) {
   if (!media) return null;
   const videos = media.tracks.filter(t => t.kind === 'video');
   if (videos.length !== 1) return null;
   const [video] = videos;
   const {width, height} = video;
   if (!width || !height || width > 16384 || height > 8640 || width > 5 * height || height > 5 * width) return null;
-  const quality = video.width >= 3840 || video.height >= 2160 ? '4K' :
-    video.width >= 1920 || video.height >= 1080 ? '1080p' :
-    video.width >= 1280 || video.height >= 720 ? '720p' : '';
+  const rank = width >= 3840 || height >= 2160 ? 4 :
+    width >= 2560 || height >= 1440 ? 3 :
+    width >= 1920 || height >= 1080 ? 2 :
+    width >= 1280 || height >= 720 ? 1 : 0;
+  const quality = ['', '720p', '1080p', '2K', '4K'][rank];
   const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
-  const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '');
-  const languages = [dub && 'PT-BR', original && work.original.toUpperCase()].filter(Boolean);
-  const rank = quality === '4K' ? 4 : quality === '1080p' ? 2 : 1;
+  const detail = work.series ? work.episodeName : movieEdition(work, basename);
+  // Nuvio Mobile includes the stream name, but not its subtitle, in player badge matching.
+  const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '') +
+    (detail ? ' · ' + detail : '') + '\n' + languagesFound.label;
   const score = dub ? (subtitles ? (original ? 4 : 3) : 2) : 1;
   const stream = {
     name, title: name, url: media.url, headers: media.headers, quality,
     size: (media.size / 1e9).toFixed(2).replace('.', ',') + ' GB',
-    language: 'Áudio ' + languages.join(' + ') + (subtitles ? ' · Leg. PT-BR' : ' · Leg. PT-BR não confirmada'),
+    language: '⚡ Pronto' + (subtitles ? '' : ' · Leg. PT-BR não confirmada'),
     type: 'direct',
   };
   return {stream, rank, score, dub};
@@ -527,7 +606,7 @@ async function verifyCandidates(key, work, entries) {
   // Each QuickJS response holds a binary body and a Base64 copy. Bound simultaneous probes.
   for (let i = 0; i < entries.length; i += 3) {
     const batch = await Promise.all(entries.slice(i, i + 3).map(async entry => {
-      try { return streamFor(work, await probe(key, entry)); }
+      try { return streamFor(work, await probe(key, entry), entry.basename); }
       catch (_) { return null; }
     }));
     results.push(...batch);
@@ -544,6 +623,7 @@ async function getStreams(id, mediaType, season, episode) {
     const work = await metadata(request);
     if (!work) return [];
     const entries = await library(key, work);
+    if (work.series && entries.length) work.episodeName = await work.episodeTitle();
     return choose(await verifyCandidates(key, work, entries));
   } catch (_) {
     // A fetch error can include a private URL. Never relay it to QuickJS logs.

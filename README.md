@@ -4,6 +4,8 @@
 
 O [Kazuji Instant](docs/INSTANT.md) é um fornecedor independente para reproduzir arquivos já disponíveis na biblioteca do TorBox. O [manifesto próprio](instant/manifest.json) instala apenas o Instant. A chave é usada diretamente com o TorBox. O plugin confirma a obra, o episódio e as faixas do arquivo antes de recomendar o Play. Funciona com o player interno, sem servidor Kazuji.
 
+O [pacote Fusion do Instant](instant/badges.json) é opcional e tem importação separada. O ícone distingue áudio e legenda. A bandeira identifica a região da faixa e a estrela indica o áudio original. Na lista de plugins do Mobile 1.0.1, o Nuvio exibe os símbolos e o texto do resultado.
+
 ## Agregador de add-ons
 
 Agregador completo de **add-ons Stremio HTTP**, com duas formas de instalação no Nuvio:

@@ -8,68 +8,40 @@ function onSettings() {
       description: 'A chave fica neste perfil e é enviada apenas ao TorBox. Algumas versões do Nuvio deixam o texto visível.',
     },
     {
+      type: 'toggle', key: 'showAllLanguages', label: 'Mostrar todos os idiomas', defaultValue: false,
+      description: 'Exibe todos os áudios e legendas identificados. Desativado, prioriza PT-BR e o idioma original e resume os demais em +N.',
+    },
+    {
       type: 'info',
-      label: 'Prioridade para 4K, depois 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
+      label: 'Prioridade para 4K, depois 2K, 1080p e 720p. Áudio brasileiro ou áudio original com legenda brasileira. Se houver dúvida, escolha outra fonte.',
     },
   ];
 }
 
-// Common ISO 639-2 tags in Matroska and MP4. Unknown codes are never assumed to be English.
-const languageCodes = {
-  eng:'en', por:'pt', jpn:'ja', spa:'es', fra:'fr', fre:'fr', deu:'de', ger:'de',
-  ita:'it', kor:'ko', chi:'zh', zho:'zh', rus:'ru', hin:'hi', tha:'th', ara:'ar',
-  dan:'da', swe:'sv', tur:'tr', pol:'pl', nor:'no', nld:'nl', dut:'nl', fin:'fi',
-  heb:'he', ces:'cs', cze:'cs', tam:'ta', tel:'te', ben:'bn', mal:'ml', vie:'vi',
-  ind:'id', hun:'hu', ukr:'uk', yue:'yue', ron:'ro', rum:'ro', ell:'el', gre:'el',
-};
-
-function classifyTracks(tracks, originalCode, countries) {
-  let dub = false, original = false, subtitles = false;
-  for (const track of tracks) {
-    if (track.kind === 'video') continue;
-    const name = normalized(track.name);
-    if (/\b(commentary|comments|comentarios?|audiodescricao|audio description|descriptive audio)\b/.test(name)) continue;
-    const tag = track.language.trim().replace(/_/g, '-').toLowerCase();
-    const code = tag.split('-')[0];
-    const lang = languageCodes[code] || code;
-    const brazilianName = /\b(pt br|ptbr|portugues(?:e)? (?:brasil|brazil|brasileiro)|brazilian portuguese)\b/.test(name);
-    const regionalConflict = /\b(portugal|pt pt|ptpt|europeu|european|english|ingles|spanish|espanhol|japanese|japones|french|frances)\b/.test(name);
-    const br = !regionalConflict && (/^(?:pt|por)-br$/.test(tag) ||
-      (brazilianName && /^(?:pt|por|und)?$/.test(tag)));
-    if (track.kind === 'audio') {
-      dub ||= br;
-      const originalRegion = originalCode !== 'pt' ||
-        (tag === 'pt-pt' && countries.includes('PT') && !countries.includes('BR'));
-      original ||= !br && originalRegion && /^[a-z]{2}$/.test(originalCode) && lang === originalCode;
-    } else if (br && !track.forced &&
-        !/\b(forced|forcad[ao]s?|forzados?|signs?|songs?|placas?|musicas?|foreign parts|dialogo estrangeiro|parcial|partial)\b/.test(name)) {
-      subtitles = true;
-    }
-  }
-  return {dub, original, subtitles};
-}
-
-function streamFor(work, media) {
+function streamFor(work, media, basename) {
   if (!media) return null;
   const videos = media.tracks.filter(t => t.kind === 'video');
   if (videos.length !== 1) return null;
   const [video] = videos;
   const {width, height} = video;
   if (!width || !height || width > 16384 || height > 8640 || width > 5 * height || height > 5 * width) return null;
-  const quality = video.width >= 3840 || video.height >= 2160 ? '4K' :
-    video.width >= 1920 || video.height >= 1080 ? '1080p' :
-    video.width >= 1280 || video.height >= 720 ? '720p' : '';
+  const rank = width >= 3840 || height >= 2160 ? 4 :
+    width >= 2560 || height >= 1440 ? 3 :
+    width >= 1920 || height >= 1080 ? 2 :
+    width >= 1280 || height >= 720 ? 1 : 0;
+  const quality = ['', '720p', '1080p', '2K', '4K'][rank];
   const languagesFound = classifyTracks(media.tracks, work.original, work.countries);
   const {dub, original, subtitles} = languagesFound;
   if (!quality || !(dub || (original && subtitles))) return null;
-  const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '');
-  const languages = [dub && 'PT-BR', original && work.original.toUpperCase()].filter(Boolean);
-  const rank = quality === '4K' ? 4 : quality === '1080p' ? 2 : 1;
+  const detail = work.series ? work.episodeName : movieEdition(work, basename);
+  // Nuvio Mobile includes the stream name, but not its subtitle, in player badge matching.
+  const name = 'Kazuji Instant' + (work.series ? ' · T' + work.season + 'E' + work.episode : '') +
+    (detail ? ' · ' + detail : '') + '\n' + languagesFound.label;
   const score = dub ? (subtitles ? (original ? 4 : 3) : 2) : 1;
   const stream = {
     name, title: name, url: media.url, headers: media.headers, quality,
     size: (media.size / 1e9).toFixed(2).replace('.', ',') + ' GB',
-    language: 'Áudio ' + languages.join(' + ') + (subtitles ? ' · Leg. PT-BR' : ' · Leg. PT-BR não confirmada'),
+    language: '⚡ Pronto' + (subtitles ? '' : ' · Leg. PT-BR não confirmada'),
     type: 'direct',
   };
   return {stream, rank, score, dub};
@@ -106,7 +78,7 @@ async function verifyCandidates(key, work, entries) {
   // Each QuickJS response holds a binary body and a Base64 copy. Bound simultaneous probes.
   for (let i = 0; i < entries.length; i += 3) {
     const batch = await Promise.all(entries.slice(i, i + 3).map(async entry => {
-      try { return streamFor(work, await probe(key, entry)); }
+      try { return streamFor(work, await probe(key, entry), entry.basename); }
       catch (_) { return null; }
     }));
     results.push(...batch);
@@ -123,6 +95,7 @@ async function getStreams(id, mediaType, season, episode) {
     const work = await metadata(request);
     if (!work) return [];
     const entries = await library(key, work);
+    if (work.series && entries.length) work.episodeName = await work.episodeTitle();
     return choose(await verifyCandidates(key, work, entries));
   } catch (_) {
     // A fetch error can include a private URL. Never relay it to QuickJS logs.

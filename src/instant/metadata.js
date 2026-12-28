@@ -50,7 +50,14 @@ async function metadata(request) {
     .filter(t => typeof t === 'string' && normalized(t));
   if (!titles.length || !/^(?:18|19|20)\d{2}$/.test(year)) return null;
   const titleChecks = new Map();
+  const episodePath = 'tv/' + tmdb + '/season/' + request.season + '/episode/' + request.episode;
   let episodeLookup;
+  async function episodeTitle() {
+    const episode = await lookup(episodePath, '').catch(() => null);
+    if (episode?.season_number !== request.season || episode.episode_number !== request.episode ||
+        typeof episode.name !== 'string') return '';
+    return episode.name.replace(/\s+/g, ' ').trim();
+  }
   async function confirmSeries(title, suffix) {
     if (!titleChecks.has(title)) {
       const query = 'query=' + encodeURIComponent(title);
@@ -63,8 +70,7 @@ async function metadata(request) {
     }
     if (await titleChecks.get(title)) return true;
     if (!episodeLookup) {
-      const path = 'tv/' + tmdb + '/season/' + request.season + '/episode/' + request.episode;
-      episodeLookup = lookup(path, '', 'en-US').catch(() => null);
+      episodeLookup = lookup(episodePath, '', 'en-US').catch(() => null);
     }
     const episode = await episodeLookup;
     const name = normalized(episode?.name);
@@ -72,10 +78,27 @@ async function metadata(request) {
       name.length >= 5 && !/^(?:episode|chapter|part) [0-9]+$/.test(name) &&
       (suffix === name || suffix.startsWith(name + ' '));
   }
-  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries};
+  return {...request, tmdb, titles, year, imdb, original: row.original_language, countries: row.origin_country || [], confirmSeries, episodeTitle};
 }
 
-const releaseInfo = /^(?:4k|8k|uhd|720p?|1080[pi]?|2160p?|3840x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|directors cut|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+const releaseInfo = /^(?:2k|4k|8k|uhd|720p?|1080[pi]?|1440p?|2160p?|3840x\d+|2560x\d+|1920x\d+|1280x\d+|remaster(?:ed)?|restored|web|webdl|webrip|bluray|blu ray|bdrip|hdtv|dvdrip|hdr|hdr10|dv|dual|multi|hevc|av1|h26[45]|x26[45]|remux|imax|extended|director(?: ?s)? cut|final cut|versao (?:do diretor|estendida)|theatrical|uncut|amzn|nf|ds4k|eng|fre|ger|ita|por|ptbr|pt br|dublado|legendado)\b/;
+
+function movieEdition(work, basename) {
+  const name = normalized(basename.replace(/^(?:\[[^\]]{1,45}\]\s*){1,2}/, '').replace(/\.[^.]+$/, ''));
+  const prefix = work.titles.map(t => normalized(t) + ' ' + work.year + ' ').find(t => name.startsWith(t));
+  if (!prefix) return '';
+  const suffix = name.slice(prefix.length);
+  return [
+    [/\b(?:director(?: ?s)? cut|versao do diretor)\b/, 'Versão do diretor'],
+    [/\b(?:extended|versao estendida)\b/, 'Versão estendida'],
+    [/\bfinal cut\b/, 'Corte final'],
+    [/\btheatrical\b/, 'Versão de cinema'],
+    [/\buncut\b/, 'Sem cortes'],
+    [/\bimax\b/, 'IMAX'],
+    [/\bremaster(?:ed)?\b/, 'Remasterizada'],
+    [/\brestored\b/, 'Restaurada'],
+  ].filter(([pattern]) => pattern.test(suffix)).map(([,title]) => title).join(' · ');
+}
 
 function packMatches(work, file, expected, parent) {
   const folders = file.name.split('/').slice(0, -1).map(normalized);
