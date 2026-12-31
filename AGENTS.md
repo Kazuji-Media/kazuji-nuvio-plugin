@@ -28,3 +28,11 @@ Antes de implementar ou abrir Pull Requests neste repositório, verifique sempre
 <!-- development-hq:end -->
 
 <!-- Instruções específicas deste repositório podem ser adicionadas abaixo desta linha sem serem sobrescritas pelo sync de governança. -->
+
+## Kazuji Nuvio Plugin
+
+A lógica de fontes e agregação está em `src/sources.js` e `src/aggregator.js`. O contrato de integração está em `docs/NUVIO.md`. A distribuição é gerada a partir das fontes.
+
+No Node 22, rode `npm test` e `npm run check`. Para imagens, `npm run check:badge-images` compara os arquivos disponíveis com os resumos esperados. Exercite a atualização no Nuvio pelo mesmo endereço e confira se a preferência pelo fornecedor permanece.
+
+**Alcance e reversão** — uma mudança compartilhada pode chegar a várias qualidades e ao fornecedor legado. Para recuperar o comportamento anterior, restaure as fontes e os artefatos correspondentes à mesma revisão. Confira o manifesto após a atualização do cliente.
